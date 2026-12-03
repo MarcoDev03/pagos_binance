@@ -1,0 +1,468 @@
+-- ============================================================================
+-- BINANCE ADMIN SYSTEM - MySQL 8.0+ Schema
+-- Archivo SQL independiente para importacion directa desde phpMyAdmin o CLI
+-- Coherente 100% con las migraciones de Laravel 13 en database/migrations/
+--
+-- ORDEN DE CREACION Y DEPENDENCIAS:
+--   1. Tablas base sin dependencias externas:
+--      roles, permissions, binance_connections, assets, settings,
+--      cache, cache_locks, jobs, job_batches, failed_jobs, password_reset_tokens
+--   2. Tablas dependientes de nivel 1:
+--      role_permissions (depende de roles, permissions)
+--      users (depende de roles)
+--      sessions (indice sobre user_id)
+--   3. Tablas transaccionales centrales:
+--      transactions (depende de binance_connections, assets)
+--      account_balances (depende de binance_connections, assets)
+--      sync_logs (depende de binance_connections)
+--      system_logs (depende de users)
+--   4. Tablas de detalle por modulo (1:1 con transactions):
+--      p2p_orders (depende de transactions)
+--      pay_orders (depende de transactions)
+--      spot_orders (depende de transactions)
+--      wallet_movements (depende de transactions)
+-- ============================================================================
+
+SET NAMES utf8mb4;
+SET time_zone = '+00:00';
+SET FOREIGN_KEY_CHECKS = 0;
+
+-- Creacion opcional de la base de datos (comentar si ya importas dentro de una BD seleccionada)
+CREATE DATABASE IF NOT EXISTS `binance_admin`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE `binance_admin`;
+
+-- ----------------------------------------------------------------------------
+-- 1. ROLES
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `roles`;
+CREATE TABLE `roles` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(64) NOT NULL,
+  `description` VARCHAR(255) NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `roles_name_unique` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 2. PERMISSIONS
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `permissions`;
+CREATE TABLE `permissions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(100) NOT NULL,
+  `description` VARCHAR(255) NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `permissions_name_unique` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 3. ROLE_PERMISSIONS (N:M roles <-> permissions)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `role_permissions`;
+CREATE TABLE `role_permissions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `role_id` BIGINT UNSIGNED NOT NULL,
+  `permission_id` BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `role_permissions_role_perm_unique` (`role_id`, `permission_id`),
+  KEY `role_permissions_permission_id_foreign` (`permission_id`),
+  CONSTRAINT `role_permissions_role_id_foreign`
+    FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `role_permissions_permission_id_foreign`
+    FOREIGN KEY (`permission_id`) REFERENCES `permissions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 4. USERS (depende de roles)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `users`;
+CREATE TABLE `users` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(255) NOT NULL,
+  `email` VARCHAR(255) NOT NULL,
+  `email_verified_at` TIMESTAMP NULL DEFAULT NULL,
+  `password` VARCHAR(255) NOT NULL,
+  `role_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `last_login_at` TIMESTAMP NULL DEFAULT NULL,
+  `remember_token` VARCHAR(100) NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `users_email_unique` (`email`),
+  KEY `users_role_active_idx` (`role_id`, `is_active`),
+  CONSTRAINT `users_role_id_foreign`
+    FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 5. PASSWORD_RESET_TOKENS & SESSIONS (Laravel Auth / Session driver)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `password_reset_tokens`;
+CREATE TABLE `password_reset_tokens` (
+  `email` VARCHAR(255) NOT NULL,
+  `token` VARCHAR(255) NOT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `sessions`;
+CREATE TABLE `sessions` (
+  `id` VARCHAR(255) NOT NULL,
+  `user_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `ip_address` VARCHAR(45) NULL DEFAULT NULL,
+  `user_agent` TEXT NULL DEFAULT NULL,
+  `payload` LONGTEXT NOT NULL,
+  `last_activity` INT NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `sessions_user_id_index` (`user_id`),
+  KEY `sessions_last_activity_index` (`last_activity`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 6. BINANCE_CONNECTIONS (credenciales cifradas mediante Laravel Crypt)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `binance_connections`;
+CREATE TABLE `binance_connections` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(100) NOT NULL,
+  `api_key` TEXT NULL DEFAULT NULL,
+  `api_secret_encrypted` TEXT NULL DEFAULT NULL,
+  `pay_api_key` TEXT NULL DEFAULT NULL,
+  `pay_api_secret_encrypted` TEXT NULL DEFAULT NULL,
+  `environment` VARCHAR(20) NOT NULL DEFAULT 'production',
+  `enabled_modules` JSON NULL DEFAULT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `connection_status` VARCHAR(32) NOT NULL DEFAULT 'unconfigured',
+  `last_error` TEXT NULL DEFAULT NULL,
+  `last_connection_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `binance_connections_enabled_env_idx` (`enabled`, `environment`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 7. ASSETS (catalogo de criptoactivos y monedas fiat)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `assets`;
+CREATE TABLE `assets` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `symbol` VARCHAR(32) NOT NULL,
+  `name` VARCHAR(100) NULL DEFAULT NULL,
+  `precision` TINYINT UNSIGNED NOT NULL DEFAULT 8,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `assets_symbol_unique` (`symbol`),
+  KEY `assets_active_idx` (`is_active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 8. TRANSACTIONS (tabla central normalizada de movimientos)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `transactions`;
+CREATE TABLE `transactions` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binance_connection_id` BIGINT UNSIGNED NOT NULL,
+  `asset_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `module` VARCHAR(32) NOT NULL,
+  `external_id` VARCHAR(128) NOT NULL,
+  `order_number` VARCHAR(128) NULL DEFAULT NULL,
+  `transaction_type` VARCHAR(64) NOT NULL,
+  `direction` VARCHAR(16) NOT NULL DEFAULT 'IN',
+  `amount` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `price` DECIMAL(24,8) NULL DEFAULT NULL,
+  `total` DECIMAL(24,8) NULL DEFAULT NULL,
+  `fiat_currency` VARCHAR(16) NULL DEFAULT NULL,
+  `fiat_amount` DECIMAL(24,8) NULL DEFAULT NULL,
+  `fee` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+  `transaction_date` TIMESTAMP NULL DEFAULT NULL,
+  `completed_at` TIMESTAMP NULL DEFAULT NULL,
+  `raw_data` JSON NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `transactions_conn_module_ext_unique` (`binance_connection_id`, `module`, `external_id`),
+  KEY `transactions_mod_status_date_idx` (`module`, `status`, `transaction_date`),
+  KEY `transactions_asset_date_idx` (`asset_id`, `transaction_date`),
+  KEY `transactions_type_idx` (`transaction_type`),
+  KEY `transactions_order_number_idx` (`order_number`),
+  KEY `transactions_date_idx` (`transaction_date`),
+  CONSTRAINT `transactions_binance_connection_id_foreign`
+    FOREIGN KEY (`binance_connection_id`) REFERENCES `binance_connections` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `transactions_asset_id_foreign`
+    FOREIGN KEY (`asset_id`) REFERENCES `assets` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 9. P2P_ORDERS (detalle de ordenes C2C / P2P, 1:1 con transactions)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `p2p_orders`;
+CREATE TABLE `p2p_orders` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `transaction_id` BIGINT UNSIGNED NOT NULL,
+  `order_number` VARCHAR(64) NOT NULL,
+  `trade_type` VARCHAR(16) NOT NULL,
+  `asset` VARCHAR(32) NOT NULL,
+  `fiat` VARCHAR(16) NOT NULL,
+  `amount` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `unit_price` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `total_price` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `payment_method` VARCHAR(128) NULL DEFAULT NULL,
+  `counterparty_reference` VARCHAR(128) NULL DEFAULT NULL,
+  `order_status` VARCHAR(64) NOT NULL,
+  `created_at_external` TIMESTAMP NULL DEFAULT NULL,
+  `completed_at_external` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `p2p_orders_transaction_id_unique` (`transaction_id`),
+  KEY `p2p_orders_order_number_idx` (`order_number`),
+  KEY `p2p_orders_type_status_idx` (`trade_type`, `order_status`),
+  KEY `p2p_orders_asset_idx` (`asset`),
+  KEY `p2p_orders_created_ext_idx` (`created_at_external`),
+  CONSTRAINT `p2p_orders_transaction_id_foreign`
+    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 10. PAY_ORDERS (detalle de ordenes Binance Pay, 1:1 con transactions)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `pay_orders`;
+CREATE TABLE `pay_orders` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `transaction_id` BIGINT UNSIGNED NOT NULL,
+  `merchant_trade_no` VARCHAR(128) NULL DEFAULT NULL,
+  `prepay_id` VARCHAR(128) NULL DEFAULT NULL,
+  `transaction_id_external` VARCHAR(128) NULL DEFAULT NULL,
+  `product_name` VARCHAR(255) NULL DEFAULT NULL,
+  `currency` VARCHAR(32) NOT NULL,
+  `amount` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `order_status` VARCHAR(64) NOT NULL,
+  `paid_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `pay_orders_transaction_id_unique` (`transaction_id`),
+  KEY `pay_orders_merchant_trade_idx` (`merchant_trade_no`),
+  KEY `pay_orders_prepay_id_idx` (`prepay_id`),
+  KEY `pay_orders_ext_id_idx` (`transaction_id_external`),
+  KEY `pay_orders_status_idx` (`order_status`),
+  KEY `pay_orders_paid_at_idx` (`paid_at`),
+  CONSTRAINT `pay_orders_transaction_id_foreign`
+    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 11. SPOT_ORDERS (detalle de ordenes y operaciones Spot, 1:1 con transactions)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `spot_orders`;
+CREATE TABLE `spot_orders` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `transaction_id` BIGINT UNSIGNED NOT NULL,
+  `symbol` VARCHAR(32) NOT NULL,
+  `order_id_external` VARCHAR(64) NOT NULL,
+  `order_type` VARCHAR(32) NOT NULL,
+  `side` VARCHAR(16) NOT NULL,
+  `price` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `quantity` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `executed_quantity` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `commission` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `order_status` VARCHAR(64) NOT NULL,
+  `order_time` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `spot_orders_transaction_id_unique` (`transaction_id`),
+  KEY `spot_orders_symbol_idx` (`symbol`),
+  KEY `spot_orders_ext_id_idx` (`order_id_external`),
+  KEY `spot_orders_side_status_idx` (`side`, `order_status`),
+  KEY `spot_orders_time_idx` (`order_time`),
+  CONSTRAINT `spot_orders_transaction_id_foreign`
+    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 12. WALLET_MOVEMENTS (depositos, retiros y transferencias, 1:1 con transactions)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `wallet_movements`;
+CREATE TABLE `wallet_movements` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `transaction_id` BIGINT UNSIGNED NOT NULL,
+  `movement_type` VARCHAR(32) NOT NULL,
+  `coin` VARCHAR(32) NOT NULL,
+  `amount` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `network` VARCHAR(64) NULL DEFAULT NULL,
+  `address` VARCHAR(255) NULL DEFAULT NULL,
+  `txid` VARCHAR(255) NULL DEFAULT NULL,
+  `wallet_type` VARCHAR(64) NULL DEFAULT NULL,
+  `movement_status` VARCHAR(64) NOT NULL,
+  `created_at_external` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `wallet_movements_transaction_id_unique` (`transaction_id`),
+  KEY `wallet_movements_type_status_idx` (`movement_type`, `movement_status`),
+  KEY `wallet_movements_coin_idx` (`coin`),
+  KEY `wallet_movements_txid_idx` (`txid`),
+  KEY `wallet_movements_created_ext_idx` (`created_at_external`),
+  CONSTRAINT `wallet_movements_transaction_id_foreign`
+    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 13. ACCOUNT_BALANCES (instantaneas historicas de balances por activo)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `account_balances`;
+CREATE TABLE `account_balances` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binance_connection_id` BIGINT UNSIGNED NOT NULL,
+  `asset_id` BIGINT UNSIGNED NOT NULL,
+  `free_balance` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `locked_balance` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `total_balance` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `snapshot_at` TIMESTAMP NOT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `account_balances_conn_asset_snap_idx` (`binance_connection_id`, `asset_id`, `snapshot_at`),
+  KEY `account_balances_snapshot_idx` (`snapshot_at`),
+  KEY `account_balances_asset_id_foreign` (`asset_id`),
+  CONSTRAINT `account_balances_binance_connection_id_foreign`
+    FOREIGN KEY (`binance_connection_id`) REFERENCES `binance_connections` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `account_balances_asset_id_foreign`
+    FOREIGN KEY (`asset_id`) REFERENCES `assets` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 14. SYNC_LOGS (registro de ejecuciones de sincronizacion)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `sync_logs`;
+CREATE TABLE `sync_logs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binance_connection_id` BIGINT UNSIGNED NOT NULL,
+  `module` VARCHAR(32) NOT NULL,
+  `started_at` TIMESTAMP NOT NULL,
+  `finished_at` TIMESTAMP NULL DEFAULT NULL,
+  `status` VARCHAR(32) NOT NULL DEFAULT 'running',
+  `records_found` INT UNSIGNED NOT NULL DEFAULT 0,
+  `records_inserted` INT UNSIGNED NOT NULL DEFAULT 0,
+  `records_updated` INT UNSIGNED NOT NULL DEFAULT 0,
+  `records_skipped` INT UNSIGNED NOT NULL DEFAULT 0,
+  `error_message` TEXT NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `sync_logs_conn_mod_start_idx` (`binance_connection_id`, `module`, `started_at`),
+  KEY `sync_logs_status_idx` (`status`),
+  CONSTRAINT `sync_logs_binance_connection_id_foreign`
+    FOREIGN KEY (`binance_connection_id`) REFERENCES `binance_connections` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 15. SYSTEM_LOGS (auditoria de acciones administrativas)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `system_logs`;
+CREATE TABLE `system_logs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `action` VARCHAR(100) NOT NULL,
+  `module` VARCHAR(64) NOT NULL,
+  `description` TEXT NOT NULL,
+  `ip_address` VARCHAR(45) NULL DEFAULT NULL,
+  `user_agent` TEXT NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `system_logs_mod_action_idx` (`module`, `action`),
+  KEY `system_logs_created_at_idx` (`created_at`),
+  KEY `system_logs_user_id_foreign` (`user_id`),
+  CONSTRAINT `system_logs_user_id_foreign`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 16. SETTINGS (configuraciones globales de la aplicacion)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `settings`;
+CREATE TABLE `settings` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `key` VARCHAR(100) NOT NULL,
+  `value` TEXT NULL DEFAULT NULL,
+  `description` VARCHAR(255) NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `settings_key_unique` (`key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 17. CACHE, JOBS & FAILED_JOBS (soporte de colas y locks de Laravel)
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `cache`;
+CREATE TABLE `cache` (
+  `key` VARCHAR(255) NOT NULL,
+  `value` MEDIUMTEXT NOT NULL,
+  `expiration` BIGINT NOT NULL,
+  PRIMARY KEY (`key`),
+  KEY `cache_expiration_index` (`expiration`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `cache_locks`;
+CREATE TABLE `cache_locks` (
+  `key` VARCHAR(255) NOT NULL,
+  `owner` VARCHAR(255) NOT NULL,
+  `expiration` BIGINT NOT NULL,
+  PRIMARY KEY (`key`),
+  KEY `cache_locks_expiration_index` (`expiration`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `jobs`;
+CREATE TABLE `jobs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `queue` VARCHAR(255) NOT NULL,
+  `payload` LONGTEXT NOT NULL,
+  `attempts` SMALLINT UNSIGNED NOT NULL,
+  `reserved_at` INT UNSIGNED NULL DEFAULT NULL,
+  `available_at` INT UNSIGNED NOT NULL,
+  `created_at` INT UNSIGNED NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `jobs_queue_index` (`queue`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `job_batches`;
+CREATE TABLE `job_batches` (
+  `id` VARCHAR(255) NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `total_jobs` INT NOT NULL,
+  `pending_jobs` INT NOT NULL,
+  `failed_jobs` INT NOT NULL,
+  `failed_job_ids` LONGTEXT NOT NULL,
+  `options` MEDIUMTEXT NULL DEFAULT NULL,
+  `cancelled_at` INT NULL DEFAULT NULL,
+  `created_at` INT NOT NULL,
+  `finished_at` INT NULL DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `failed_jobs`;
+CREATE TABLE `failed_jobs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `uuid` VARCHAR(255) NOT NULL,
+  `connection` TEXT NOT NULL,
+  `queue` TEXT NOT NULL,
+  `payload` LONGTEXT NOT NULL,
+  `exception` LONGTEXT NOT NULL,
+  `failed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `failed_jobs_uuid_unique` (`uuid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+SET FOREIGN_KEY_CHECKS = 1;
