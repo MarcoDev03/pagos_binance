@@ -44,6 +44,9 @@
                     <div class="input-group">
                         <span class="input-group-text bg-dark border-secondary text-secondary"><i class="bi bi-key"></i></span>
                         <input type="password" id="password" name="password" class="form-control" placeholder="••••••••" required>
+                        <button class="btn btn-outline-secondary bg-dark border-secondary text-secondary" type="button" id="togglePasswordBtn" aria-label="Mostrar u ocultar contraseña" title="Mostrar u ocultar contraseña">
+                            <i class="bi bi-eye" id="togglePasswordIcon"></i>
+                        </button>
                     </div>
                 </div>
 
@@ -65,5 +68,20 @@
             Acceso exclusivo para personal autorizado. Toda actividad queda auditada.
         </p>
     </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const passwordInput = document.getElementById('password');
+            const toggleBtn = document.getElementById('togglePasswordBtn');
+            const toggleIcon = document.getElementById('togglePasswordIcon');
+            if (!passwordInput || !toggleBtn || !toggleIcon) return;
+
+            toggleBtn.addEventListener('click', () => {
+                const show = passwordInput.type === 'password';
+                passwordInput.type = show ? 'text' : 'password';
+                toggleIcon.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
+            });
+        });
+    </script>
 </body>
 </html>

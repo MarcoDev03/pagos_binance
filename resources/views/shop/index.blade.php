@@ -1,0 +1,664 @@
+@extends('layouts.admin')
+
+@section('title', 'Compras')
+@section('page-title', 'Catálogo de Compras')
+@section('page-subtitle', 'Selecciona productos, arma tu carrito y paga mediante Binance Pay en USDT')
+
+@section('page-actions')
+    <a href="{{ route('compras.orders.index') }}" class="btn btn-dark-outline btn-sm">
+        <i class="bi bi-receipt me-1"></i> Mis pedidos
+    </a>
+@endsection
+
+@push('styles')
+<style>
+    .shop-product-media {
+        height: 220px;
+        background: #12161c;
+        border-bottom: 1px solid var(--border-subtle);
+        padding: 0.75rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+    }
+
+    .shop-product-media img {
+        max-width: 100%;
+        max-height: 100%;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        display: block;
+        border-radius: 6px;
+    }
+
+    @media (max-width: 575.98px) {
+        .shop-product-media {
+            height: 190px;
+            padding: 0.65rem;
+        }
+    }
+</style>
+@endpush
+
+@section('content')
+    <div class="row g-4">
+        {{-- Catálogo de productos --}}
+        <div class="col-12 col-xl-8">
+            <div class="bn-card mb-4">
+                <div class="bn-card-body py-3">
+                    <form method="GET" action="{{ route('compras.index') }}" class="row g-2 align-items-center">
+                        <div class="col">
+                            <input type="text" name="search" value="{{ request('search') }}" class="form-control form-control-sm" placeholder="Buscar producto por nombre o descripción...">
+                        </div>
+                        <div class="col-auto">
+                            <button type="submit" class="btn btn-binance btn-sm"><i class="bi bi-search me-1"></i> Buscar</button>
+                            @if (request('search'))
+                                <a href="{{ route('compras.index') }}" class="btn btn-dark-outline btn-sm">Limpiar</a>
+                            @endif
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <div class="row g-3">
+                @forelse ($products as $product)
+                    <div class="col-12 col-md-6">
+                        <div class="bn-card bn-card-hover h-100 d-flex flex-column overflow-hidden">
+                            <div class="shop-product-media">
+                                @if ($product->imageUrl())
+                                    <img src="{{ $product->imageUrl() }}" alt="{{ $product->name }}">
+                                @else
+                                    <div class="text-secondary text-center">
+                                        <i class="bi bi-box-seam fs-1 d-block mb-1"></i>
+                                        <span class="small">Sin imagen</span>
+                                    </div>
+                                @endif
+                            </div>
+
+                            <div class="bn-card-body d-flex flex-column flex-grow-1">
+                                <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                                    <h2 class="h6 fw-bold text-white mb-0">{{ $product->name }}</h2>
+                                    <span class="badge badge-soft-yellow font-mono-num text-nowrap">
+                                        {{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }} USDT
+                                    </span>
+                                </div>
+
+                                <p class="small text-secondary flex-grow-1 mb-3">
+                                    {{ $product->description ?: 'Producto disponible para compra inmediata mediante Binance Pay.' }}
+                                </p>
+
+                                <form method="POST" action="{{ route('compras.cart.add') }}" class="d-flex gap-2 align-items-center mt-auto">
+                                    @csrf
+                                    <input type="hidden" name="product_id" value="{{ $product->id }}">
+                                    <input type="number" name="quantity" value="1" min="1" max="99" class="form-control form-control-sm text-center font-mono-num" style="width: 72px;" aria-label="Cantidad">
+                                    <button type="submit" class="btn btn-binance btn-sm flex-grow-1">
+                                        <i class="bi bi-cart-plus me-1"></i> Agregar al carrito
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                @empty
+                    <div class="col-12">
+                        <div class="bn-card p-5 text-center text-secondary">
+                            <i class="bi bi-bag-x fs-1 d-block mb-2"></i>
+                            <div class="fw-semibold text-white">No hay productos activos disponibles</div>
+                            <div class="small mt-1">El administrador puede crear y activar productos desde Gestión de Tienda.</div>
+                        </div>
+                    </div>
+                @endforelse
+            </div>
+        </div>
+
+        {{-- Carrito de compras y últimos pedidos --}}
+        <div class="col-12 col-xl-4">
+            <div class="bn-card mb-4">
+                <div class="bn-card-header">
+                    <h2 class="bn-card-title"><i class="bi bi-cart3 text-warning me-2"></i>Carrito de compras</h2>
+                    <span class="badge badge-soft-yellow font-mono-num">{{ $cart['total_items'] }} ítem(s)</span>
+                </div>
+                <div class="bn-card-body">
+                    @if (! empty($cart['items']))
+                        <div class="d-grid gap-3 mb-3">
+                            @foreach ($cart['items'] as $item)
+                                @php $prod = $item['product']; @endphp
+                                <div class="p-2 rounded border border-secondary" style="background: #12161c;">
+                                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                                        <div>
+                                            <div class="small fw-semibold text-white">{{ $prod->name }}</div>
+                                            <div class="font-mono-num text-secondary" style="font-size: 0.76rem;">
+                                                {{ rtrim(rtrim($item['unit_price'], '0'), '.') }} USDT c/u
+                                            </div>
+                                        </div>
+                                        <form method="POST" action="{{ route('compras.cart.remove', $prod) }}">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn btn-link btn-sm text-danger p-0" title="Quitar">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        </form>
+                                    </div>
+
+                                    <div class="d-flex justify-content-between align-items-center gap-2">
+                                        <form method="POST" action="{{ route('compras.cart.update', $prod) }}" class="d-flex align-items-center gap-1">
+                                            @csrf
+                                            @method('PATCH')
+                                            <input type="number" name="quantity" value="{{ $item['quantity'] }}" min="0" max="999" class="form-control form-control-sm text-center font-mono-num" style="width: 68px;">
+                                            <button type="submit" class="btn btn-dark-outline btn-sm py-1 px-2" title="Actualizar cantidad">
+                                                <i class="bi bi-check2"></i>
+                                            </button>
+                                        </form>
+                                        <div class="font-mono-num fw-semibold text-warning small">
+                                            Subtotal: {{ rtrim(rtrim($item['subtotal'], '0'), '.') }} USDT
+                                        </div>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+
+                        <div class="border-top border-secondary pt-3 mb-3 d-flex justify-content-between align-items-center">
+                            <span class="text-secondary fw-semibold">Total a pagar</span>
+                            <span class="h5 mb-0 font-mono-num fw-bold text-warning">
+                                {{ rtrim(rtrim($cart['total_usdt'], '0'), '.') }} USDT
+                            </span>
+                        </div>
+
+                        <div class="d-grid gap-2">
+                            <button type="button" id="btnPayCheckout" class="btn btn-binance">
+                                <i class="bi bi-qr-code-scan me-1"></i> Pagar con Binance Pay
+                            </button>
+                            <form method="POST" action="{{ route('compras.cart.clear') }}">
+                                @csrf
+                                <button type="submit" class="btn btn-dark-outline btn-sm w-100">Vaciar carrito</button>
+                            </form>
+                        </div>
+                    @else
+                        <div class="text-center py-4 text-secondary">
+                            <i class="bi bi-cart fs-2 d-block mb-2 opacity-75"></i>
+                            <div class="small">Tu carrito está vacío. Agrega productos del catálogo para continuar.</div>
+                        </div>
+                    @endif
+                </div>
+            </div>
+
+            @if ($recentOrders->isNotEmpty())
+                <div class="bn-card">
+                    <div class="bn-card-header">
+                        <h3 class="bn-card-title">Tus pedidos recientes</h3>
+                        <a href="{{ route('compras.orders.index') }}" class="small text-warning text-decoration-none">Ver todos</a>
+                    </div>
+                    <div class="list-group list-group-flush">
+                        @foreach ($recentOrders as $ord)
+                            <a href="{{ route('compras.orders.show', $ord) }}" class="list-group-item list-group-item-action bg-transparent border-secondary px-3 py-2">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <span class="font-mono-num small text-white">{{ $ord->order_number }}</span>
+                                    <x-admin.status-badge :status="$ord->status" />
+                                </div>
+                                <div class="small text-secondary mt-1 d-flex justify-content-between">
+                                    <span class="font-mono-num text-warning">{{ rtrim(rtrim((string) $ord->total_usdt, '0'), '.') }} USDT</span>
+                                    <span class="font-mono-num">{{ $ord->created_at?->format('d/m H:i') }}</span>
+                                </div>
+                            </a>
+                        @endforeach
+                    </div>
+                </div>
+            @endif
+        </div>
+    </div>
+
+    {{-- Modal de Pago y Verificación Binance Pay --}}
+    <div class="modal fade" id="checkoutPaymentModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title fw-bold text-white" id="modalTitle">Pago con Binance Pay</h5>
+                        <div class="small text-secondary font-mono-num" id="modalOrderNumber"></div>
+                    </div>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="modalAlertBox" class="alert border-0 small d-none" role="alert"></div>
+
+                    {{-- Paso 1: Resumen + Opción A (QR) + Opción B (Identificador) --}}
+                    <div id="modalStepPayment">
+                        <h6 class="fw-semibold text-warning mb-2">Resumen del pedido</h6>
+                        <div class="table-responsive mb-3">
+                            <table class="table table-binance table-sm mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Producto</th>
+                                        <th class="text-center">Cant.</th>
+                                        <th class="text-end">Precio</th>
+                                        <th class="text-end">Subtotal</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="modalSummaryBody"></tbody>
+                                <tfoot>
+                                    <tr>
+                                        <th colspan="3" class="text-end text-secondary">Total a pagar en USDT:</th>
+                                        <th class="text-end font-mono-num text-warning fs-6" id="modalTotalUsdt"></th>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+
+                        <div id="modalInstructions" class="alert border-0 small mb-3 d-none" style="background: rgba(59,130,246,0.12); color: #93c5fd;"></div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-12 col-md-6">
+                                <div class="p-3 rounded border border-secondary h-100 text-center" style="background: #12161c;">
+                                    <div class="fw-semibold text-white mb-2">Opción A: Binance Pay QR</div>
+                                    <div id="modalQrContainer"></div>
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <div class="p-3 rounded border border-secondary h-100 d-flex flex-column justify-content-between" style="background: #12161c;">
+                                    <div>
+                                        <div class="fw-semibold text-white mb-2">Opción B: Identificador Binance Pay</div>
+                                        <p class="small text-secondary mb-2">Envía el importe exacto en USDT usando este identificador numérico en Binance Pay:</p>
+                                    </div>
+                                    <div id="modalPayIdContainer"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="d-flex justify-content-end gap-2">
+                            <button type="button" class="btn btn-dark-outline" data-bs-dismiss="modal">Cerrar</button>
+                            <button type="button" id="btnAlreadyPaid" class="btn btn-binance">
+                                <i class="bi bi-check2-circle me-1"></i> Ya pagué
+                            </button>
+                        </div>
+                    </div>
+
+                    {{-- Paso 2: Ingreso de código para verificación --}}
+                    <div id="modalStepVerify" class="d-none">
+                        <div class="p-3 rounded border border-secondary mb-3" style="background: #12161c;">
+                            <div class="fw-semibold text-warning mb-1"><i class="bi bi-info-circle me-1"></i>¿Dónde encontrar tu código de transacción?</div>
+                            <p class="small text-secondary mb-0">
+                                Abre tu aplicación o web de Binance, entra en <strong>Binance Pay → Historial de transacciones</strong>, selecciona el envío que acabas de realizar y copia el <strong>Order ID</strong> o el <strong>Transaction ID</strong> (por ejemplo <code>P_...</code> o numérico). Solo necesitas ingresar uno de los dos.
+                            </p>
+                        </div>
+
+                        <form id="verifyCodeForm">
+                            <div class="mb-3">
+                                <label for="verificationCodeInput" class="form-label">Código de transacción (Order ID o transactionId)</label>
+                                <input type="text" id="verificationCodeInput" name="transaction_code" class="form-control font-mono-num" placeholder="Ej. P_A2624PQ47W571114 o 469211826325422080" required>
+                            </div>
+
+                            <div class="d-flex justify-content-between align-items-center gap-2">
+                                <button type="button" id="btnBackToPayment" class="btn btn-dark-outline btn-sm">
+                                    <i class="bi bi-arrow-left me-1"></i> Volver a datos de pago
+                                </button>
+                                <button type="submit" id="btnSubmitVerification" class="btn btn-binance">
+                                    <i class="bi bi-shield-check me-1"></i> Verificar compra
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    {{-- Paso 3: Error / ausencia de pago (auto-cierre 3s para reintentar en el mismo pedido) --}}
+                    <div id="modalStepError" class="d-none text-center py-4">
+                        <i id="modalErrorIcon" class="bi bi-x-circle-fill text-danger fs-1 d-block mb-2"></i>
+                        <h5 class="fw-bold text-danger mb-2" id="modalErrorTitle">Error en la verificación</h5>
+                        <div class="small text-muted">Volviendo al formulario en 3 segundos...</div>
+                    </div>
+
+                    {{-- Paso 4: Confirmación de verificación / estado del pedido --}}
+                    <div id="modalStepDone" class="d-none text-center py-3">
+                        <i id="modalDoneIcon" class="bi bi-patch-check-fill text-success fs-1 d-block mb-2"></i>
+                        <h5 class="fw-bold text-white mb-2" id="modalDoneTitle">¡Pago exitoso y verificado!</h5>
+                        <div class="mb-2">
+                            <span id="modalDoneBadge" class="badge badge-soft-success fw-semibold">VERIFICADO</span>
+                        </div>
+                        <p class="small text-secondary mb-3" id="modalDoneMessage"></p>
+                        <a href="#" id="modalOrderDetailLink" class="btn btn-binance btn-sm">Ver estado del pedido</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+@endsection
+
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    const payBtn = document.getElementById('btnPayCheckout');
+    const modalEl = document.getElementById('checkoutPaymentModal');
+    if (!payBtn || !modalEl) return;
+
+    const modal = new bootstrap.Modal(modalEl);
+    const stepPayment = document.getElementById('modalStepPayment');
+    const stepVerify = document.getElementById('modalStepVerify');
+    const stepError = document.getElementById('modalStepError');
+    const stepDone = document.getElementById('modalStepDone');
+    const alertBox = document.getElementById('modalAlertBox');
+
+    let currentSubmitUrl = '';
+    let currentStatusUrl = '';
+    let currentDetailUrl = '';
+    let errorAutoCloseTimer = null;
+    let statusPollTimer = null;
+
+    const showAlert = (type, msg) => {
+        alertBox.className = 'alert border-0 small';
+        if (type === 'error') {
+            alertBox.style.background = 'rgba(246,70,93,0.14)';
+            alertBox.style.color = '#f6465d';
+        } else if (type === 'warning') {
+            alertBox.style.background = 'rgba(245,158,11,0.14)';
+            alertBox.style.color = '#fbbf24';
+        } else {
+            alertBox.style.background = 'rgba(14,203,129,0.14)';
+            alertBox.style.color = '#0ecb81';
+        }
+        alertBox.textContent = msg;
+        alertBox.classList.remove('d-none');
+    };
+
+    const hideAlert = () => alertBox.classList.add('d-none');
+
+    const stopPolling = () => {
+        if (statusPollTimer) {
+            clearInterval(statusPollTimer);
+            statusPollTimer = null;
+        }
+    };
+
+    const clearErrorTimer = () => {
+        if (errorAutoCloseTimer) {
+            clearTimeout(errorAutoCloseTimer);
+            errorAutoCloseTimer = null;
+        }
+    };
+
+    const setVerifyControlsEnabled = (enabled) => {
+        const submitBtn = document.getElementById('btnSubmitVerification');
+        const codeInput = document.getElementById('verificationCodeInput');
+        const backBtn = document.getElementById('btnBackToPayment');
+        if (submitBtn) {
+            submitBtn.disabled = !enabled;
+            submitBtn.innerHTML = enabled
+                ? '<i class="bi bi-shield-check me-1"></i> Verificar compra'
+                : '<span class="spinner-border spinner-border-sm me-1"></span> Verificando compra...';
+        }
+        if (codeInput) {
+            codeInput.disabled = !enabled;
+        }
+        if (backBtn) {
+            backBtn.disabled = !enabled;
+        }
+    };
+
+    const showVerifiedResult = (data) => {
+        stopPolling();
+        clearErrorTimer();
+        hideAlert();
+        stepPayment.classList.add('d-none');
+        stepVerify.classList.add('d-none');
+        stepError.classList.add('d-none');
+        stepDone.classList.remove('d-none');
+
+        document.getElementById('modalDoneIcon').className = 'bi bi-patch-check-fill text-success fs-1 d-block mb-2';
+        document.getElementById('modalDoneTitle').textContent = '¡Pago exitoso y verificado!';
+        const badge = document.getElementById('modalDoneBadge');
+        badge.className = 'badge badge-soft-success fw-semibold';
+        badge.textContent = data.status || 'VERIFICADO';
+        document.getElementById('modalDoneMessage').textContent =
+            `Tu pago para el pedido ${data.order_number || ''} ha sido confirmado directamente con Binance Pay.`;
+        document.getElementById('modalOrderDetailLink').href = data.detail_url || currentDetailUrl;
+    };
+
+    const showThreeSecondMessageAndReenable = (message, tone = 'error') => {
+        stopPolling();
+        clearErrorTimer();
+        hideAlert();
+        stepVerify.classList.add('d-none');
+        stepDone.classList.add('d-none');
+        stepError.classList.remove('d-none');
+
+        const iconEl = document.getElementById('modalErrorIcon');
+        const titleEl = document.getElementById('modalErrorTitle');
+        if (tone === 'warning') {
+            iconEl.className = 'bi bi-exclamation-triangle-fill text-warning fs-1 d-block mb-2';
+            titleEl.className = 'fw-bold text-warning mb-2';
+        } else {
+            iconEl.className = 'bi bi-x-circle-fill text-danger fs-1 d-block mb-2';
+            titleEl.className = 'fw-bold text-danger mb-2';
+        }
+        titleEl.textContent = message;
+
+        errorAutoCloseTimer = setTimeout(() => {
+            stepError.classList.add('d-none');
+            stepVerify.classList.remove('d-none');
+            setVerifyControlsEnabled(true);
+            const input = document.getElementById('verificationCodeInput');
+            if (input) {
+                input.focus();
+                input.select();
+            }
+        }, 3000);
+    };
+
+    const handleVerificationPayload = (data) => {
+        if (data.verified || data.status === 'VERIFICADO' || data.outcome === 'verified') {
+            showVerifiedResult(data);
+            return;
+        }
+
+        if (data.outcome === 'api_error' || data.connection_error) {
+            showAlert('warning', 'No fue posible verificar el pago');
+            setVerifyControlsEnabled(true);
+            return;
+        }
+
+        if (data.outcome === 'no_payments') {
+            showThreeSecondMessageAndReenable('No se recibió ningún pago', 'warning');
+            return;
+        }
+
+        showThreeSecondMessageAndReenable('Error en la verificación', 'error');
+    };
+
+    const startStatusPolling = () => {
+        if (!currentStatusUrl) return;
+        stopPolling();
+        statusPollTimer = setInterval(async () => {
+            try {
+                const resp = await fetch(currentStatusUrl, {
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!resp.ok) return;
+                const state = await resp.json();
+                if (state.status === 'VERIFICANDO') return;
+
+                stopPolling();
+                handleVerificationPayload(state);
+            } catch (_) {
+                // Continuar en el siguiente ciclo
+            }
+        }, 1200);
+    };
+
+    payBtn.addEventListener('click', async () => {
+        payBtn.disabled = true;
+        payBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Generando pedido...';
+
+        try {
+            const resp = await fetch(@json(route('compras.checkout')), {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({})
+            });
+
+            const data = await resp.json();
+            if (!resp.ok) {
+                alert(data.message || 'No se pudo generar el pedido.');
+                return;
+            }
+
+            const order = data.order;
+            const cfg = data.payment_config;
+            currentSubmitUrl = order.submit_url;
+            currentStatusUrl = order.status_url || order.submit_url.replace(/\/verificar$/, '/estado');
+            currentDetailUrl = order.detail_url;
+
+            stopPolling();
+            clearErrorTimer();
+            hideAlert();
+            setVerifyControlsEnabled(true);
+            document.getElementById('verificationCodeInput').value = '';
+            stepPayment.classList.remove('d-none');
+            stepVerify.classList.add('d-none');
+            stepError.classList.add('d-none');
+            stepDone.classList.add('d-none');
+
+            document.getElementById('modalOrderNumber').textContent = 'Pedido: ' + order.order_number;
+            document.getElementById('modalTotalUsdt').textContent = order.total_usdt + ' USDT';
+
+            const tbody = document.getElementById('modalSummaryBody');
+            tbody.innerHTML = '';
+            order.items.forEach(item => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td class="small text-white"></td>
+                    <td class="text-center font-mono-num small"></td>
+                    <td class="text-end font-mono-num small"></td>
+                    <td class="text-end font-mono-num small text-warning"></td>
+                `;
+                tr.children[0].textContent = item.product_name;
+                tr.children[1].textContent = item.quantity;
+                tr.children[2].textContent = item.unit_price_usdt + ' USDT';
+                tr.children[3].textContent = item.subtotal_usdt + ' USDT';
+                tbody.appendChild(tr);
+            });
+
+            const instEl = document.getElementById('modalInstructions');
+            if (cfg.instructions) {
+                instEl.textContent = cfg.instructions;
+                instEl.classList.remove('d-none');
+            } else {
+                instEl.classList.add('d-none');
+            }
+
+            const qrContainer = document.getElementById('modalQrContainer');
+            if (cfg.has_qr && cfg.qr_url) {
+                qrContainer.innerHTML = `<img src="${cfg.qr_url}" alt="QR Binance Pay" class="img-fluid rounded bg-white p-2" style="max-height: 210px;">`;
+            } else {
+                qrContainer.innerHTML = `<div class="alert border-0 small mb-0" style="background: rgba(245,158,11,0.12); color: #fbbf24;">El administrador aún no ha configurado la imagen QR de Binance Pay.</div>`;
+            }
+
+            const payIdContainer = document.getElementById('modalPayIdContainer');
+            if (cfg.has_pay_id && cfg.binance_pay_id) {
+                payIdContainer.innerHTML = `
+                    <div class="input-group">
+                        <input type="text" id="binancePayIdCopyInput" class="form-control font-mono-num fw-bold text-warning" value="${cfg.binance_pay_id}" readonly>
+                        <button type="button" id="btnCopyPayId" class="btn btn-dark-outline">
+                            <i class="bi bi-clipboard me-1"></i> Copiar
+                        </button>
+                    </div>
+                    <div id="copyFeedback" class="small text-success mt-1 d-none">Identificador copiado al portapapeles.</div>
+                `;
+                document.getElementById('btnCopyPayId').addEventListener('click', async () => {
+                    try {
+                        await navigator.clipboard.writeText(cfg.binance_pay_id);
+                    } catch (_) {
+                        document.getElementById('binancePayIdCopyInput').select();
+                        document.execCommand('copy');
+                    }
+                    document.getElementById('copyFeedback').classList.remove('d-none');
+                });
+            } else {
+                payIdContainer.innerHTML = `<div class="alert border-0 small mb-0" style="background: rgba(245,158,11,0.12); color: #fbbf24;">El administrador aún no ha configurado el identificador numérico de Binance Pay.</div>`;
+            }
+
+            modal.show();
+
+            modalEl.addEventListener('hidden.bs.modal', () => {
+                window.location.reload();
+            }, { once: true });
+        } catch (err) {
+            alert('Error de conexión al generar el pedido.');
+        } finally {
+            payBtn.disabled = false;
+            payBtn.innerHTML = '<i class="bi bi-qr-code-scan me-1"></i> Pagar con Binance Pay';
+        }
+    });
+
+    document.getElementById('btnAlreadyPaid')?.addEventListener('click', () => {
+        hideAlert();
+        stepPayment.classList.add('d-none');
+        stepVerify.classList.remove('d-none');
+        document.getElementById('verificationCodeInput').focus();
+    });
+
+    document.getElementById('btnBackToPayment')?.addEventListener('click', () => {
+        hideAlert();
+        stepVerify.classList.add('d-none');
+        stepPayment.classList.remove('d-none');
+    });
+
+    document.getElementById('verifyCodeForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        hideAlert();
+
+        const code = document.getElementById('verificationCodeInput').value.trim();
+        if (!code) {
+            showAlert('error', 'Ingresa el Order ID o transactionId de Binance Pay.');
+            return;
+        }
+
+        setVerifyControlsEnabled(false);
+        showAlert('warning', 'Verificación en proceso: sincronizando historial real de Binance Pay...');
+
+        try {
+            const resp = await fetch(currentSubmitUrl, {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({ transaction_code: code })
+            });
+
+            const data = await resp.json();
+
+            if (resp.status === 409 && data.busy) {
+                startStatusPolling();
+                return;
+            }
+
+            if (!resp.ok) {
+                const msg = data.errors?.transaction_code?.[0] || data.message || 'No se pudo enviar el código.';
+                showAlert('error', msg);
+                setVerifyControlsEnabled(true);
+                return;
+            }
+
+            if (data.status === 'VERIFICANDO') {
+                startStatusPolling();
+                return;
+            }
+
+            handleVerificationPayload(data);
+        } catch (_) {
+            showAlert('warning', 'No fue posible verificar el pago');
+            setVerifyControlsEnabled(true);
+        }
+    });
+
+    modalEl.addEventListener('hidden.bs.modal', () => {
+        stopPolling();
+        clearErrorTimer();
+    });
+});
+</script>
+@endpush

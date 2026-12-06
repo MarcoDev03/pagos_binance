@@ -83,6 +83,11 @@ class Transaction extends Model
         return $this->hasOne(WalletMovement::class);
     }
 
+    public function linkedOrder(): HasOne
+    {
+        return $this->hasOne(Order::class, 'pay_transaction_id');
+    }
+
     public function scopeModule(Builder $query, ?string $module): Builder
     {
         return $module ? $query->where('module', $module) : $query;

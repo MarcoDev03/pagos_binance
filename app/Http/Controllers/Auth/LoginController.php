@@ -83,6 +83,10 @@ class LoginController extends Controller
             $user->id
         );
 
+        if (! $user->hasPermission('dashboard.view')) {
+            return redirect()->route('compras.index');
+        }
+
         return redirect()->intended(route('admin.dashboard'));
     }
 

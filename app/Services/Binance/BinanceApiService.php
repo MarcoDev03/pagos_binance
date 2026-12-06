@@ -4,6 +4,7 @@ namespace App\Services\Binance;
 
 use App\Models\BinanceConnection;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
@@ -69,7 +70,7 @@ class BinanceApiService
         $url = $this->getSpotBaseUrl($connection).$path;
 
         return $this->executeWithRetries(function () use ($url, $params, $path) {
-            $response = Http::timeout((int) config('binance.timeout', 20))
+            $response = $this->httpClient()
                 ->acceptJson()
                 ->get($url, $params);
 
@@ -107,7 +108,7 @@ class BinanceApiService
                 $offset
             );
 
-            $response = Http::timeout((int) config('binance.timeout', 20))
+            $response = $this->httpClient()
                 ->acceptJson()
                 ->withHeaders([
                     'X-MBX-APIKEY' => (string) $connection->api_key,
@@ -146,7 +147,7 @@ class BinanceApiService
                 $jsonBody
             );
 
-            $response = Http::timeout((int) config('binance.timeout', 20))
+            $response = $this->httpClient()
                 ->withHeaders($headers)
                 ->withBody($jsonBody, 'application/json')
                 ->post($url);
@@ -246,6 +247,18 @@ class BinanceApiService
         }
     }
 
+    private function httpClient(): PendingRequest
+    {
+        $client = Http::timeout((int) config('binance.timeout', 20));
+        $caBundle = config('binance.ca_bundle');
+
+        if (is_string($caBundle) && $caBundle !== '' && is_file($caBundle)) {
+            $client = $client->withOptions(['verify' => $caBundle]);
+        }
+
+        return $client;
+    }
+
     private function executeWithRetries(callable $callback, string $path): array
     {
         $attempts = 0;
@@ -304,8 +317,8 @@ class BinanceApiService
         }
 
         // Algunos endpoints SAPI/C2C devuelven HTTP 200 con code de error distinto de 000000/0
-        if (isset($json['code']) && ! in_array((string) $json['code'], ['0', '000000'], true) && ($json['success'] ?? true) === false) {
-            $msg = (string) ($json['message'] ?? $json['msg'] ?? 'Error reportado por Binance SAPI');
+        if (isset($json['code']) && ! in_array((string) $json['code'], ['0', '000000'], true)) {
+            $msg = (string) ($json['message'] ?? $json['msg'] ?? $json['errorMessage'] ?? 'Error reportado por Binance SAPI');
             throw new BinanceApiException(
                 "Binance SAPI error (code {$json['code']}): {$msg}",
                 is_numeric($json['code']) ? (int) $json['code'] : null,

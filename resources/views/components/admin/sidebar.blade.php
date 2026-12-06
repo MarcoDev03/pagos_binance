@@ -10,7 +10,25 @@
     </div>
 
     <nav class="sidebar-nav" aria-label="Menú administrativo">
-        <div class="sidebar-section-label">Operaciones</div>
+        @if (auth()->user()?->hasAnyPermission(['shop.view', 'shop.orders.own']))
+            <div class="sidebar-section-label">Tienda</div>
+
+            @can('shop.view')
+                <a href="{{ route('compras.index') }}" class="sidebar-link {{ request()->routeIs('compras.index') ? 'active' : '' }}">
+                    <i class="bi bi-bag-check-fill"></i><span>Compras</span>
+                </a>
+            @endcan
+
+            @can('shop.orders.own')
+                <a href="{{ route('compras.orders.index') }}" class="sidebar-link {{ request()->routeIs('compras.orders.*') ? 'active' : '' }}">
+                    <i class="bi bi-receipt"></i><span>Mis pedidos</span>
+                </a>
+            @endcan
+        @endif
+
+        @if (auth()->user()?->hasAnyPermission(['dashboard.view', 'pay.view', 'p2p.view', 'spot.view', 'wallet.view', 'balances.view']))
+            <div class="sidebar-section-label">Operaciones</div>
+        @endif
 
         @can('dashboard.view')
             <a href="{{ route('admin.dashboard') }}" class="sidebar-link {{ request()->routeIs('admin.dashboard') ? 'active' : '' }}">
@@ -57,7 +75,25 @@
             </a>
         @endcan
 
-        <div class="sidebar-section-label">Análisis</div>
+        @if (auth()->user()?->hasAnyPermission(['products.manage', 'orders.manage']))
+            <div class="sidebar-section-label">Gestión de Tienda</div>
+
+            @can('products.manage')
+                <a href="{{ route('admin.products.index') }}" class="sidebar-link {{ request()->routeIs('admin.products.*') ? 'active' : '' }}">
+                    <i class="bi bi-box-seam"></i><span>Productos</span>
+                </a>
+            @endcan
+
+            @can('orders.manage')
+                <a href="{{ route('admin.orders.index') }}" class="sidebar-link {{ request()->routeIs('admin.orders.*') ? 'active' : '' }}">
+                    <i class="bi bi-cart-check"></i><span>Pedidos de Compras</span>
+                </a>
+            @endcan
+        @endif
+
+        @if (auth()->user()?->hasAnyPermission(['transactions.view', 'statistics.view', 'reports.view']))
+            <div class="sidebar-section-label">Análisis</div>
+        @endif
 
         @can('transactions.view')
             <a href="{{ route('admin.transactions.index') }}" class="sidebar-link {{ request()->routeIs('admin.transactions.*') ? 'active' : '' }}">
@@ -77,7 +113,9 @@
             </a>
         @endcan
 
-        <div class="sidebar-section-label">Sistema</div>
+        @if (auth()->user()?->hasAnyPermission(['sync.view', 'binance.configure', 'users.manage', 'roles.manage', 'settings.manage', 'logs.view']))
+            <div class="sidebar-section-label">Sistema</div>
+        @endif
 
         @can('sync.view')
             <a href="{{ route('admin.synchronization.index') }}" class="sidebar-link {{ request()->routeIs('admin.synchronization.*') ? 'active' : '' }}">

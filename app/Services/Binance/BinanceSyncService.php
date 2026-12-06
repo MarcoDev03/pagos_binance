@@ -5,7 +5,9 @@ namespace App\Services\Binance;
 use App\Models\BinanceConnection;
 use App\Models\Setting;
 use App\Models\SyncLog;
+use App\Services\Shop\OrderPaymentVerificationService;
 use Carbon\Carbon;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 
 class BinanceSyncService
@@ -15,18 +17,33 @@ class BinanceSyncService
         private readonly BinanceP2PService $p2pService,
         private readonly BinanceSpotService $spotService,
         private readonly BinanceWalletService $walletService,
+        private readonly OrderPaymentVerificationService $orderVerificationService,
     ) {}
 
     public function syncModule(
         BinanceConnection $connection,
         string $module,
         ?Carbon $start = null,
-        ?Carbon $end = null
+        ?Carbon $end = null,
+        int $lockWaitSeconds = 0,
+        ?int $targetOrderId = null
     ): SyncLog {
         $lockKey = "binance_sync_{$connection->id}_{$module}";
         $lock = Cache::lock($lockKey, 300);
 
-        if (! $lock->get()) {
+        $acquired = false;
+        if ($lockWaitSeconds > 0) {
+            try {
+                $lock->block($lockWaitSeconds);
+                $acquired = true;
+            } catch (LockTimeoutException) {
+                $acquired = false;
+            }
+        } else {
+            $acquired = $lock->get();
+        }
+
+        if (! $acquired) {
             return SyncLog::query()->create([
                 'binance_connection_id' => $connection->id,
                 'module' => $module,
@@ -43,6 +60,8 @@ class BinanceSyncService
             'started_at' => now(),
             'status' => SyncLog::STATUS_RUNNING,
         ]);
+
+        $liveExternalIds = [];
 
         try {
             if (! $connection->enabled) {
@@ -63,7 +82,7 @@ class BinanceSyncService
                     ->where('binance_connection_id', $connection->id)
                     ->where('module', $module)
                     ->where('status', SyncLog::STATUS_SUCCESS)
-                    ->latest('finished_at')
+                    ->latest('id')
                     ->first();
 
                 $start = $lastSuccess && $lastSuccess->finished_at
@@ -82,6 +101,10 @@ class BinanceSyncService
                 default => throw new BinanceApiException("Módulo de sincronización desconocido: {$module}"),
             };
 
+            $liveExternalIds = array_values(array_unique(array_filter(
+                is_array($stats['external_ids'] ?? null) ? $stats['external_ids'] : []
+            )));
+
             $connection->forceFill([
                 'connection_status' => BinanceConnection::STATUS_CONNECTED,
                 'last_connection_at' => now(),
@@ -96,6 +119,14 @@ class BinanceSyncService
                 'records_updated' => $stats['updated'] ?? 0,
                 'records_skipped' => $stats['skipped'] ?? 0,
             ]);
+
+            if ($module === 'pay') {
+                if ($targetOrderId !== null) {
+                    $this->orderVerificationService->verifyPendingForOrder($targetOrderId, $liveExternalIds);
+                } else {
+                    $this->orderVerificationService->verifyPendingRequests($liveExternalIds);
+                }
+            }
         } catch (\Throwable $e) {
             $syncLog->update([
                 'finished_at' => now(),
@@ -110,7 +141,10 @@ class BinanceSyncService
             $lock->release();
         }
 
-        return $syncLog->fresh();
+        $fresh = $syncLog->fresh();
+        $fresh->liveExternalIds = $liveExternalIds;
+
+        return $fresh;
     }
 
     /**

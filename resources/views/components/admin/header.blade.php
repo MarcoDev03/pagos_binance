@@ -28,58 +28,60 @@
 
         <div class="d-none d-sm-flex align-items-center gap-2">
             <span class="fw-semibold text-white">{{ $systemName }}</span>
-            @if ($connection)
-                <span class="badge badge-soft-muted text-uppercase">{{ $connection->environment }}</span>
-            @endif
+            @can('sync.view')
+                @if ($connection)
+                    <span class="badge badge-soft-muted text-uppercase">{{ $connection->environment }}</span>
+                @endif
+            @endcan
         </div>
     </div>
 
     <div class="d-flex align-items-center gap-2 gap-md-3">
-        <a href="{{ auth()->user()?->hasPermission('binance.configure') ? route('admin.binance.configuration') : '#' }}" class="status-pill text-decoration-none text-white">
-            <span class="status-dot {{ $statusInfo['dot'] }}"></span>
-            <span class="d-none d-md-inline">{{ $statusInfo['label'] }}</span>
-        </a>
+        @can('sync.view')
+            <a href="{{ auth()->user()?->hasPermission('binance.configure') ? route('admin.binance.configuration') : '#' }}" class="status-pill text-decoration-none text-white">
+                <span class="status-dot {{ $statusInfo['dot'] }}"></span>
+                <span class="d-none d-md-inline">{{ $statusInfo['label'] }}</span>
+            </a>
 
-        <div class="d-none xl-flex d-xl-flex align-items-center gap-1 text-secondary small">
-            <i class="bi bi-clock-history"></i>
-            <span>Últ. sync:</span>
-            <span class="text-white font-mono-num">
-                {{ $lastSync?->finished_at ? $lastSync->finished_at->format('d/m H:i') : 'Sin ejecuciones' }}
-            </span>
-        </div>
+            <div class="d-none xl-flex d-xl-flex align-items-center gap-1 text-secondary small">
+                <i class="bi bi-clock-history"></i>
+                <span>Últ. sync:</span>
+                <span id="headerLastSyncText" class="text-white font-mono-num">
+                    {{ $lastSync?->finished_at ? $lastSync->finished_at->format('d/m H:i') : 'Sin ejecuciones' }}
+                </span>
+            </div>
 
-        <div class="dropdown">
-            <button class="header-btn-icon position-relative" type="button" data-bs-toggle="dropdown" aria-expanded="false" title="Notificaciones de sincronización">
-                <i class="bi bi-bell"></i>
-                @if ($notifications->where('status', 'failed')->isNotEmpty())
-                    <span class="position-absolute top-0 start-100 translate-middle p-1 bg-danger border border-dark rounded-circle"></span>
-                @endif
-            </button>
-            <div class="dropdown-menu dropdown-menu-end dropdown-menu-dark-bn p-0" style="width: 310px;">
-                <div class="px-3 py-2 border-bottom border-secondary d-flex justify-content-between align-items-center">
-                    <span class="fw-semibold small text-white">Actividad de sincronización</span>
-                    @can('sync.view')
+            <div class="dropdown">
+                <button class="header-btn-icon position-relative" type="button" data-bs-toggle="dropdown" aria-expanded="false" title="Notificaciones de sincronización">
+                    <i class="bi bi-bell"></i>
+                    @if ($notifications->where('status', 'failed')->isNotEmpty())
+                        <span class="position-absolute top-0 start-100 translate-middle p-1 bg-danger border border-dark rounded-circle"></span>
+                    @endif
+                </button>
+                <div class="dropdown-menu dropdown-menu-end dropdown-menu-dark-bn p-0" style="width: 310px;">
+                    <div class="px-3 py-2 border-bottom border-secondary d-flex justify-content-between align-items-center">
+                        <span class="fw-semibold small text-white">Actividad de sincronización</span>
                         <a href="{{ route('admin.synchronization.index') }}" class="small text-warning text-decoration-none">Ver todo</a>
-                    @endcan
-                </div>
-                <div class="list-group list-group-flush">
-                    @forelse ($notifications as $item)
-                        <div class="list-group-item bg-transparent border-secondary px-3 py-2">
-                            <div class="d-flex justify-content-between align-items-center">
-                                <span class="small fw-semibold text-white text-uppercase">{{ $item->module }}</span>
-                                <x-admin.status-badge :status="strtoupper($item->status)" />
+                    </div>
+                    <div class="list-group list-group-flush">
+                        @forelse ($notifications as $item)
+                            <div class="list-group-item bg-transparent border-secondary px-3 py-2">
+                                <div class="d-flex justify-content-between align-items-center">
+                                    <span class="small fw-semibold text-white text-uppercase">{{ $item->module }}</span>
+                                    <x-admin.status-badge :status="strtoupper($item->status)" />
+                                </div>
+                                <div class="small text-secondary mt-1">
+                                    +{{ $item->records_inserted }} nuevos · {{ $item->records_updated }} act.
+                                    <span class="float-end font-mono-num">{{ $item->started_at?->format('d/m H:i') }}</span>
+                                </div>
                             </div>
-                            <div class="small text-secondary mt-1">
-                                +{{ $item->records_inserted }} nuevos · {{ $item->records_updated }} act.
-                                <span class="float-end font-mono-num">{{ $item->started_at?->format('d/m H:i') }}</span>
-                            </div>
-                        </div>
-                    @empty
-                        <div class="px-3 py-3 text-center text-secondary small">Sin sincronizaciones registradas aún.</div>
-                    @endforelse
+                        @empty
+                            <div class="px-3 py-3 text-center text-secondary small">Sin sincronizaciones registradas aún.</div>
+                        @endforelse
+                    </div>
                 </div>
             </div>
-        </div>
+        @endcan
 
         <div class="dropdown">
             <button class="btn btn-dark-outline btn-sm d-flex align-items-center gap-2 dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">

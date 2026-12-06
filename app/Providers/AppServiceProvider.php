@@ -6,8 +6,11 @@ use App\Models\BinanceConnection;
 use App\Models\Setting;
 use App\Models\SyncLog;
 use App\Models\User;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
@@ -22,6 +25,11 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Paginator::useBootstrapFive();
+
+        RateLimiter::for('admin-panel', fn (Request $request) => Limit::perMinute(120)->by('admin|'.($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('sync-actions', fn (Request $request) => Limit::perMinute(10)->by('sync|'.($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('shop-panel', fn (Request $request) => Limit::perMinute(120)->by('shop|'.($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('shop-actions', fn (Request $request) => Limit::perMinute(30)->by('shop-act|'.($request->user()?->id ?: $request->ip())));
 
         Gate::before(function (User $user, string $ability) {
             return $user->hasPermission($ability) ? true : null;
@@ -42,10 +50,10 @@ class AppServiceProvider extends ServiceProvider
                         ?? BinanceConnection::query()->first();
                 }
                 if (Schema::hasTable('sync_logs')) {
-                    $headerLastSync = SyncLog::query()->where('status', SyncLog::STATUS_SUCCESS)->latest('finished_at')->first();
+                    $headerLastSync = SyncLog::query()->where('status', SyncLog::STATUS_SUCCESS)->latest('id')->first();
                     $headerNotifications = SyncLog::query()
                         ->with('binanceConnection:id,name')
-                        ->latest('started_at')
+                        ->latest('id')
                         ->limit(5)
                         ->get();
                 }

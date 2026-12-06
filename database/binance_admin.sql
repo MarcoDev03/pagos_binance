@@ -27,12 +27,12 @@ SET NAMES utf8mb4;
 SET time_zone = '+00:00';
 SET FOREIGN_KEY_CHECKS = 0;
 
--- Creacion opcional de la base de datos (comentar si ya importas dentro de una BD seleccionada)
-CREATE DATABASE IF NOT EXISTS `binance_admin`
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-
-USE `binance_admin`;
+-- Creacion opcional de la base de datos (descomentar solo si deseas crearla desde cero)
+-- CREATE DATABASE IF NOT EXISTS `binance_admin`
+--   CHARACTER SET utf8mb4
+--   COLLATE utf8mb4_unicode_ci;
+--
+-- USE `binance_admin`;
 
 -- ----------------------------------------------------------------------------
 -- 1. ROLES
@@ -245,22 +245,37 @@ CREATE TABLE `pay_orders` (
   `merchant_trade_no` VARCHAR(128) NULL DEFAULT NULL,
   `prepay_id` VARCHAR(128) NULL DEFAULT NULL,
   `transaction_id_external` VARCHAR(128) NULL DEFAULT NULL,
+  `order_type` VARCHAR(32) NULL DEFAULT NULL,
   `product_name` VARCHAR(255) NULL DEFAULT NULL,
+  `payer_name` VARCHAR(255) NULL DEFAULT NULL,
+  `payer_identifier` VARCHAR(128) NULL DEFAULT NULL,
+  `receiver_name` VARCHAR(255) NULL DEFAULT NULL,
+  `receiver_identifier` VARCHAR(128) NULL DEFAULT NULL,
   `currency` VARCHAR(32) NOT NULL,
+  `wallet_type` VARCHAR(64) NULL DEFAULT NULL,
   `amount` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
-  `order_status` VARCHAR(64) NOT NULL,
+  `total_payment_fee` DECIMAL(24,8) NULL DEFAULT NULL,
+  `note` TEXT NULL DEFAULT NULL,
+  `extra_info` JSON NULL DEFAULT NULL,
+  `order_status` VARCHAR(64) NULL DEFAULT NULL,
   `paid_at` TIMESTAMP NULL DEFAULT NULL,
+  `used_for_order_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `used_at` TIMESTAMP NULL DEFAULT NULL,
   `created_at` TIMESTAMP NULL DEFAULT NULL,
   `updated_at` TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `pay_orders_transaction_id_unique` (`transaction_id`),
+  UNIQUE KEY `pay_orders_used_for_order_unique` (`used_for_order_id`),
   KEY `pay_orders_merchant_trade_idx` (`merchant_trade_no`),
   KEY `pay_orders_prepay_id_idx` (`prepay_id`),
   KEY `pay_orders_ext_id_idx` (`transaction_id_external`),
+  KEY `pay_orders_order_type_idx` (`order_type`),
   KEY `pay_orders_status_idx` (`order_status`),
   KEY `pay_orders_paid_at_idx` (`paid_at`),
   CONSTRAINT `pay_orders_transaction_id_foreign`
-    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE
+    FOREIGN KEY (`transaction_id`) REFERENCES `transactions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `pay_orders_used_for_order_id_foreign`
+    FOREIGN KEY (`used_for_order_id`) REFERENCES `orders` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -463,6 +478,133 @@ CREATE TABLE `failed_jobs` (
   `failed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `failed_jobs_uuid_unique` (`uuid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 18. MODULO DE COMPRAS Y VERIFICACION BINANCE PAY
+-- ----------------------------------------------------------------------------
+DROP TABLE IF EXISTS `products`;
+CREATE TABLE `products` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(150) NOT NULL,
+  `slug` VARCHAR(160) NOT NULL,
+  `description` TEXT NULL DEFAULT NULL,
+  `price_usdt` DECIMAL(24,8) NOT NULL DEFAULT 1.00000000,
+  `image_path` VARCHAR(255) NULL DEFAULT NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `products_slug_unique` (`slug`),
+  KEY `products_active_idx` (`is_active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `payment_settings`;
+CREATE TABLE `payment_settings` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binance_pay_id` VARCHAR(64) NULL DEFAULT NULL,
+  `qr_image_path` VARCHAR(255) NULL DEFAULT NULL,
+  `instructions` TEXT NULL DEFAULT NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `updated_by` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `payment_settings_updated_by_foreign` (`updated_by`),
+  CONSTRAINT `payment_settings_updated_by_foreign`
+    FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `orders`;
+CREATE TABLE `orders` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_number` VARCHAR(40) NOT NULL,
+  `user_id` BIGINT UNSIGNED NOT NULL,
+  `total_usdt` DECIMAL(24,8) NOT NULL DEFAULT 0.00000000,
+  `currency` VARCHAR(16) NOT NULL DEFAULT 'USDT',
+  `status` VARCHAR(40) NOT NULL DEFAULT 'PENDIENTE DE PAGO',
+  `submitted_transaction_code` VARCHAR(128) NULL DEFAULT NULL,
+  `pay_transaction_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `paid_at` TIMESTAMP NULL DEFAULT NULL,
+  `verified_at` TIMESTAMP NULL DEFAULT NULL,
+  `verification_notes` TEXT NULL DEFAULT NULL,
+  `admin_result_modal_shown` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `orders_order_number_unique` (`order_number`),
+  UNIQUE KEY `orders_pay_transaction_id_unique` (`pay_transaction_id`),
+  KEY `orders_user_status_idx` (`user_id`, `status`),
+  KEY `orders_submitted_code_idx` (`submitted_transaction_code`),
+  KEY `orders_status_idx` (`status`),
+  KEY `orders_created_at_idx` (`created_at`),
+  CONSTRAINT `orders_user_id_foreign`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `orders_pay_transaction_id_foreign`
+    FOREIGN KEY (`pay_transaction_id`) REFERENCES `transactions` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `order_items`;
+CREATE TABLE `order_items` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_id` BIGINT UNSIGNED NOT NULL,
+  `product_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `product_name` VARCHAR(150) NOT NULL,
+  `unit_price_usdt` DECIMAL(24,8) NOT NULL,
+  `quantity` INT UNSIGNED NOT NULL,
+  `subtotal_usdt` DECIMAL(24,8) NOT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `order_items_order_idx` (`order_id`),
+  KEY `order_items_product_id_foreign` (`product_id`),
+  CONSTRAINT `order_items_order_id_foreign`
+    FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `order_items_product_id_foreign`
+    FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `payment_verification_requests`;
+CREATE TABLE `payment_verification_requests` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_id` BIGINT UNSIGNED NOT NULL,
+  `user_id` BIGINT UNSIGNED NOT NULL,
+  `submitted_code` VARCHAR(128) NOT NULL,
+  `attempt_number` INT UNSIGNED NOT NULL DEFAULT 1,
+  `status` VARCHAR(40) NOT NULL DEFAULT 'PENDIENTE',
+  `verification_outcome` VARCHAR(32) NULL DEFAULT NULL,
+  `matched_transaction_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `matched_pay_order_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `binance_order_id` VARCHAR(128) NULL DEFAULT NULL,
+  `binance_transaction_id` VARCHAR(128) NULL DEFAULT NULL,
+  `verified_amount` DECIMAL(24,8) NULL DEFAULT NULL,
+  `verified_currency` VARCHAR(16) NULL DEFAULT NULL,
+  `verified_receiver_id` VARCHAR(128) NULL DEFAULT NULL,
+  `failure_reason` TEXT NULL DEFAULT NULL,
+  `verification_payload` JSON NULL DEFAULT NULL,
+  `checked_at` TIMESTAMP NULL DEFAULT NULL,
+  `verified_at` TIMESTAMP NULL DEFAULT NULL,
+  `admin_toast_seen_at` TIMESTAMP NULL DEFAULT NULL,
+  `admin_modal_seen_at` TIMESTAMP NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `pvr_status_created_idx` (`status`, `created_at`),
+  KEY `pvr_submitted_code_idx` (`submitted_code`),
+  KEY `pvr_order_status_idx` (`order_id`, `status`),
+  KEY `pvr_outcome_idx` (`verification_outcome`),
+  KEY `pvr_admin_toast_idx` (`admin_toast_seen_at`),
+  KEY `pvr_user_id_foreign` (`user_id`),
+  KEY `pvr_matched_transaction_id_foreign` (`matched_transaction_id`),
+  KEY `pvr_matched_pay_order_id_foreign` (`matched_pay_order_id`),
+  CONSTRAINT `pvr_order_id_foreign`
+    FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `pvr_user_id_foreign`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `pvr_matched_transaction_id_foreign`
+    FOREIGN KEY (`matched_transaction_id`) REFERENCES `transactions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `pvr_matched_pay_order_id_foreign`
+    FOREIGN KEY (`matched_pay_order_id`) REFERENCES `pay_orders` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

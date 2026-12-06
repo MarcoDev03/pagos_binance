@@ -89,9 +89,14 @@ class BinanceP2PService
         $rawStatus = strtoupper((string) ($item['orderStatus'] ?? 'TRADING'));
         $normalizedStatus = $this->normalizeStatus($rawStatus);
 
-        $createdExt = ! empty($item['createTime']) ? Carbon::createFromTimestampMs((int) $item['createTime']) : now();
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $createdExt = ! empty($item['createTime'])
+            ? Carbon::createFromTimestampMsUTC((int) $item['createTime'])->setTimezone($appTz)
+            : now();
         $completedExt = $normalizedStatus === Transaction::STATUS_COMPLETED
-            ? (! empty($item['updateTime']) ? Carbon::createFromTimestampMs((int) $item['updateTime']) : $createdExt)
+            ? (! empty($item['updateTime'])
+                ? Carbon::createFromTimestampMsUTC((int) $item['updateTime'])->setTimezone($appTz)
+                : $createdExt)
             : null;
 
         $paymentMethod = $item['payMethodName']

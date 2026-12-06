@@ -30,7 +30,7 @@ class DashboardController extends Controller
 
         $recentSyncLogs = SyncLog::query()
             ->with('binanceConnection')
-            ->latest('started_at')
+            ->latest('id')
             ->limit(5)
             ->get();
 

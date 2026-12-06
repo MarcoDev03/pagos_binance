@@ -86,13 +86,20 @@
                     @elseif ($transaction->payOrder)
                         @php $d = $transaction->payOrder; @endphp
                         <dl class="row g-2 mb-0">
-                            <dt class="col-5 text-secondary">Merchant Trade No</dt><dd class="col-7 font-mono-num">{{ $d->merchant_trade_no ?? '-' }}</dd>
-                            <dt class="col-5 text-secondary">Prepay ID</dt><dd class="col-7 font-mono-num">{{ $d->prepay_id ?? '-' }}</dd>
-                            <dt class="col-5 text-secondary">Pay Tx ID</dt><dd class="col-7 font-mono-num">{{ $d->transaction_id_external ?? '-' }}</dd>
-                            <dt class="col-5 text-secondary">Producto / Nota</dt><dd class="col-7">{{ $d->product_name ?? '-' }}</dd>
-                            <dt class="col-5 text-secondary">Moneda / Importe</dt><dd class="col-7 font-mono-num">{{ $d->amount }} {{ $d->currency }}</dd>
-                            <dt class="col-5 text-secondary">Estado Pay</dt><dd class="col-7">{{ $d->order_status }}</dd>
-                            <dt class="col-5 text-secondary">Pagado en</dt><dd class="col-7 font-mono-num">{{ $d->paid_at?->format('Y-m-d H:i:s') ?? '-' }}</dd>
+                            <dt class="col-5 text-secondary">Tipo de operación</dt><dd class="col-7"><span class="badge badge-soft-yellow">{{ $d->order_type ?? $transaction->transaction_type }}</span></dd>
+                            <dt class="col-5 text-secondary">transactionId</dt><dd class="col-7 font-mono-num">{{ $d->transaction_id_external ?? $transaction->external_id }}</dd>
+                            <dt class="col-5 text-secondary">Order ID / Merchant Trade</dt><dd class="col-7 font-mono-num">{{ $d->merchant_trade_no ?? $transaction->order_number ?? '—' }}</dd>
+                            <dt class="col-5 text-secondary">Prepay ID</dt><dd class="col-7 font-mono-num">{{ $d->prepay_id ?? '—' }}</dd>
+                            <dt class="col-5 text-secondary">Remitente</dt><dd class="col-7 text-white">{{ $d->payerNameDisplay() }}</dd>
+                            <dt class="col-5 text-secondary">ID del remitente</dt><dd class="col-7 font-mono-num">{{ $d->payerIdDisplay() }}</dd>
+                            <dt class="col-5 text-secondary">Destinatario</dt><dd class="col-7 text-white">{{ $d->receiverNameDisplay() }}</dd>
+                            <dt class="col-5 text-secondary">ID del destinatario</dt><dd class="col-7 font-mono-num">{{ $d->receiverIdDisplay() }}</dd>
+                            <dt class="col-5 text-secondary">Importe / Moneda</dt><dd class="col-7 font-mono-num">{{ $transaction->direction === 'OUT' ? '-' : '+' }}{{ $d->amount }} {{ $d->currency }}</dd>
+                            <dt class="col-5 text-secondary">Comisión</dt><dd class="col-7 font-mono-num">{{ $d->total_payment_fee ?? $transaction->fee }}</dd>
+                            <dt class="col-5 text-secondary">Billetera</dt><dd class="col-7">{{ $d->wallet_type ?? '—' }}</dd>
+                            <dt class="col-5 text-secondary">Nota / Producto</dt><dd class="col-7">{{ $d->note ?? $d->product_name ?? '—' }}</dd>
+                            <dt class="col-5 text-secondary">Estado Pay</dt><dd class="col-7">{{ $d->order_status ?? 'No informado por endpoint' }}</dd>
+                            <dt class="col-5 text-secondary">Fecha y hora</dt><dd class="col-7 font-mono-num">{{ $d->paid_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
                         </dl>
                     @elseif ($transaction->spotOrder)
                         @php $d = $transaction->spotOrder; @endphp

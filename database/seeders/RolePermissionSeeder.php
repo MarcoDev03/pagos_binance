@@ -30,6 +30,10 @@ class RolePermissionSeeder extends Seeder
             ['name' => 'roles.manage', 'description' => 'Administrar roles y permisos'],
             ['name' => 'settings.manage', 'description' => 'Administrar configuraciones generales del sistema'],
             ['name' => 'logs.view', 'description' => 'Consultar registro de actividad y auditoría'],
+            ['name' => 'shop.view', 'description' => 'Acceder a la tienda Compras y carrito'],
+            ['name' => 'shop.orders.own', 'description' => 'Consultar pedidos propios y enviar códigos de verificación'],
+            ['name' => 'products.manage', 'description' => 'Crear, editar, activar/desactivar y eliminar productos'],
+            ['name' => 'orders.manage', 'description' => 'Gestionar pedidos de compras y revisar verificaciones'],
         ];
 
         foreach ($permissions as $perm) {
@@ -89,5 +93,16 @@ class RolePermissionSeeder extends Seeder
             ['description' => 'Auditor de solo lectura para revisión de movimientos y logs']
         );
         $auditor->permissions()->sync($auditorPermissions);
+
+        $customerPermissions = Permission::query()->whereIn('name', [
+            'shop.view',
+            'shop.orders.own',
+        ])->pluck('id')->all();
+
+        $customer = Role::query()->updateOrCreate(
+            ['name' => 'customer'],
+            ['description' => 'Usuario de Compras con acceso exclusivo al catálogo, carrito y sus pedidos']
+        );
+        $customer->permissions()->sync($customerPermissions);
     }
 }

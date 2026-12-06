@@ -170,8 +170,13 @@ class BinanceSpotService
         $rawStatus = strtoupper((string) ($order['status'] ?? 'NEW'));
         $normalizedStatus = $this->normalizeStatus($rawStatus);
 
-        $orderTime = ! empty($order['time']) ? Carbon::createFromTimestampMs((int) $order['time']) : now();
-        $updateTime = ! empty($order['updateTime']) ? Carbon::createFromTimestampMs((int) $order['updateTime']) : $orderTime;
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $orderTime = ! empty($order['time'])
+            ? Carbon::createFromTimestampMsUTC((int) $order['time'])->setTimezone($appTz)
+            : now();
+        $updateTime = ! empty($order['updateTime'])
+            ? Carbon::createFromTimestampMsUTC((int) $order['updateTime'])->setTimezone($appTz)
+            : $orderTime;
 
         $baseAssetSymbol = $this->extractBaseAsset($symbol);
 

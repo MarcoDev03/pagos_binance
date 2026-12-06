@@ -344,4 +344,206 @@ class BinanceAdminTest extends TestCase
             ->assertOk()
             ->assertJsonStructure(['pending_jobs', 'running_count', 'logs']);
     }
+
+    public function test_pay_sync_endpoint_stores_personal_history_fields_and_handles_empty_or_rejected_responses(): void
+    {
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => now()->getTimestampMs()], 200),
+            'https://api.binance.com/sapi/v1/pay/transactions*' => Http::sequence()
+                ->push([
+                    'code' => '000000',
+                    'message' => 'success',
+                    'data' => [[
+                        'orderType' => 'C2C',
+                        'transactionId' => 'C2C_TX_777001',
+                        'transactionTime' => now()->subMinutes(15)->getTimestampMs(),
+                        'amount' => '42.50000000',
+                        'currency' => 'USDT',
+                        'walletType' => 1,
+                        'walletTypes' => [1],
+                        'fundsDetail' => [['currency' => 'USDT', 'amount' => '42.5']],
+                        'payerInfo' => ['name' => 'Carlos Perez', 'type' => 'USER', 'binanceId' => '88112233'],
+                        'receiverInfo' => ['name' => 'Mi Cuenta', 'type' => 'USER', 'binanceId' => '99445566'],
+                        'note' => 'Pago servicio consultoria',
+                    ]],
+                ], 200)
+                ->push([
+                    'code' => '000000',
+                    'message' => 'success',
+                    'data' => [],
+                ], 200)
+                ->push([
+                    'code' => -2015,
+                    'msg' => 'Invalid API-key, IP, or permissions for action.',
+                ], 401),
+        ]);
+
+        // 1. Respuesta con transacción real simulada (Http::fake en entorno de pruebas)
+        $this->actingAs($this->admin)
+            ->post(route('admin.pay.sync'))
+            ->assertRedirect(route('admin.pay.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('pay_orders', [
+            'transaction_id_external' => 'C2C_TX_777001',
+            'order_type' => 'C2C',
+            'payer_name' => 'Carlos Perez',
+            'payer_identifier' => '88112233',
+            'receiver_name' => 'Mi Cuenta',
+            'receiver_identifier' => '99445566',
+            'currency' => 'USDT',
+            'wallet_type' => 'Funding (1)',
+            'order_status' => null,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.pay.index'))
+            ->assertOk()
+            ->assertSee('Carlos Perez')
+            ->assertSee('88112233')
+            ->assertSee('Mi Cuenta')
+            ->assertSee('C2C_TX_777001')
+            ->assertSee('42.50000000')
+            ->assertSee('No informado');
+
+        // 2. Respuesta vacía (0 registros) -> informa con 'info', nunca falso éxito de importación
+        $this->actingAs($this->admin)
+            ->post(route('admin.pay.sync'))
+            ->assertRedirect(route('admin.pay.index'))
+            ->assertSessionHas('info');
+
+        // 3. Respuesta rechazada por Binance -> muestra código y mensaje de error real
+        $this->actingAs($this->admin)
+            ->post(route('admin.pay.sync'))
+            ->assertRedirect(route('admin.pay.index'))
+            ->assertSessionHas('error');
+    }
+
+    public function test_pay_transaction_utc_timestamp_is_converted_once_to_america_la_paz(): void
+    {
+        // 1796330584074 ms = 2026-12-03 20:43:04 UTC = 2026-12-03 16:43:04 America/La_Paz (UTC-4)
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => 1796330600000], 200),
+            'https://api.binance.com/sapi/v1/pay/transactions*' => Http::response([
+                'code' => '000000',
+                'message' => 'success',
+                'data' => [[
+                    'orderType' => 'C2C',
+                    'transactionId' => 'P_TZ_TEST_20261203',
+                    'transactionTime' => 1796330584074,
+                    'amount' => '10.00000000',
+                    'currency' => 'USDT',
+                    'walletType' => 1,
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.pay.sync'))
+            ->assertRedirect(route('admin.pay.index'))
+            ->assertSessionHas('success');
+
+        $tx = Transaction::query()->where('external_id', 'P_TZ_TEST_20261203')->firstOrFail();
+
+        $this->assertSame('America/La_Paz', config('app.timezone'));
+        $this->assertSame('2026-12-03 16:43:04', $tx->transaction_date?->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-12-03 16:43:04', $tx->payOrder?->paid_at?->format('Y-m-d H:i:s'));
+        $this->assertSame(1796330584074, $tx->raw_data['transactionTime'] ?? null);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.pay.index'))
+            ->assertOk()
+            ->assertSee('2026-12-03 16:43:04');
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.transactions.show', $tx))
+            ->assertOk()
+            ->assertSee('2026-12-03 16:43:04');
+    }
+
+    public function test_receiver_without_name_displays_binance_id_in_pay_list_and_transaction_detail(): void
+    {
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => 1796330600000], 200),
+            'https://api.binance.com/sapi/v1/pay/transactions*' => Http::response([
+                'code' => '000000',
+                'message' => 'success',
+                'data' => [[
+                    'orderType' => 'C2C',
+                    'transactionId' => 'P_TEST_RECEIVER_ID',
+                    'orderId' => '469211826325422080',
+                    'transactionTime' => 1796330584074,
+                    'amount' => '1',
+                    'currency' => 'USDT',
+                    'walletType' => 1,
+                    'payerInfo' => [
+                        'name' => 'Monik7',
+                        'type' => 'USER',
+                        'binanceId' => 1108045386,
+                        'unmaskData' => false,
+                    ],
+                    'receiverInfo' => [
+                        'binanceId' => 1299657204,
+                        'unmaskData' => false,
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.pay.sync'))
+            ->assertRedirect(route('admin.pay.index'))
+            ->assertSessionHas('success');
+
+        $tx = Transaction::query()->where('external_id', 'P_TEST_RECEIVER_ID')->firstOrFail();
+
+        $this->assertDatabaseHas('pay_orders', [
+            'transaction_id' => $tx->id,
+            'payer_name' => 'Monik7',
+            'payer_identifier' => '1108045386',
+            'receiver_name' => null,
+            'receiver_identifier' => '1299657204',
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.pay.index'))
+            ->assertOk()
+            ->assertSee('Monik7')
+            ->assertSee('1108045386')
+            ->assertSee('1299657204');
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.transactions.show', $tx))
+            ->assertOk()
+            ->assertSeeInOrder([
+                'Remitente', 'Monik7',
+                'ID del remitente', '1108045386',
+                'Destinatario', '1299657204',
+                'ID del destinatario', '1299657204',
+            ]);
+    }
+
+    public function test_header_displays_latest_sync_in_america_la_paz_ordered_by_id(): void
+    {
+        \App\Models\SyncLog::query()->create([
+            'binance_connection_id' => $this->connection->id,
+            'module' => 'pay',
+            'started_at' => '2026-12-03 21:43:13',
+            'finished_at' => '2026-12-03 21:43:16',
+            'status' => \App\Models\SyncLog::STATUS_SUCCESS,
+        ]);
+
+        \App\Models\SyncLog::query()->create([
+            'binance_connection_id' => $this->connection->id,
+            'module' => 'pay',
+            'started_at' => '2026-12-03 17:55:16',
+            'finished_at' => '2026-12-03 17:55:19',
+            'status' => \App\Models\SyncLog::STATUS_SUCCESS,
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertSeeInOrder(['Últ. sync:', '03/12 17:55']);
+    }
 }

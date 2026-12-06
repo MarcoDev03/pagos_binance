@@ -48,6 +48,16 @@ class User extends Authenticatable
         return $this->hasMany(SystemLog::class);
     }
 
+    public function orders(): HasMany
+    {
+        return $this->hasMany(Order::class);
+    }
+
+    public function paymentVerificationRequests(): HasMany
+    {
+        return $this->hasMany(PaymentVerificationRequest::class);
+    }
+
     public function hasPermission(string $permission): bool
     {
         if (! $this->is_active || ! $this->role) {

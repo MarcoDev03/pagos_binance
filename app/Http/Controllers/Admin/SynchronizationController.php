@@ -30,7 +30,7 @@ class SynchronizationController extends Controller
             ->with('binanceConnection')
             ->when($request->input('module'), fn ($q, $m) => $q->where('module', $m))
             ->when($request->input('status'), fn ($q, $s) => $q->where('status', $s))
-            ->latest('started_at')
+            ->latest('id')
             ->paginate(20)
             ->withQueryString();
 
@@ -108,7 +108,7 @@ class SynchronizationController extends Controller
     {
         $latest = SyncLog::query()
             ->with('binanceConnection:id,name')
-            ->latest('started_at')
+            ->latest('id')
             ->limit(10)
             ->get()
             ->map(fn (SyncLog $log) => [

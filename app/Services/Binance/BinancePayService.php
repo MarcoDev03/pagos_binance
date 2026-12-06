@@ -16,42 +16,36 @@ class BinancePayService
     ) {}
 
     /**
-     * Sincroniza historial de Binance Pay mediante el endpoint oficial GET /sapi/v1/pay/transactions
-     * y actualiza órdenes Merchant pendientes si existen credenciales de Pay Merchant.
+     * Sincroniza historial personal de Binance Pay mediante GET /sapi/v1/pay/transactions
+     * (HMAC-SHA256) y conserva el refresco de órdenes Merchant si hay credenciales Merchant.
      */
     public function sync(BinanceConnection $connection, ?Carbon $start = null, ?Carbon $end = null): array
     {
-        $stats = ['found' => 0, 'inserted' => 0, 'updated' => 0, 'skipped' => 0];
+        $stats = ['found' => 0, 'inserted' => 0, 'updated' => 0, 'skipped' => 0, 'external_ids' => []];
 
         if ($connection->hasCredentials() && ! $this->api->isTestnet($connection)) {
-            $params = ['limit' => 100];
-            if ($start) {
-                $params['startTime'] = $start->getTimestampMs();
+            $personalStats = $this->syncPersonalHistory($connection, $start, $end);
+            foreach (['found', 'inserted', 'updated', 'skipped'] as $k) {
+                $stats[$k] += $personalStats[$k];
             }
-            if ($end) {
-                $params['endTime'] = $end->getTimestampMs();
-            }
-
-            $response = $this->api->signedGet($connection, '/sapi/v1/pay/transactions', $params);
-            $items = $response['data'] ?? [];
-
-            if (is_array($items)) {
-                foreach ($items as $item) {
-                    $stats['found']++;
-                    $result = $this->upsertSapiPayTransaction($connection, $item);
-                    $stats[$result]++;
-                }
-            }
+            $stats['external_ids'] = array_merge($stats['external_ids'], $personalStats['external_ids'] ?? []);
         } elseif ($this->api->isTestnet($connection) && ! $connection->hasPayMerchantCredentials()) {
             throw new BinanceApiException(
-                'El endpoint GET /sapi/v1/pay/transactions solo está disponible en entorno Production. Para consultar órdenes Merchant usa POST /binancepay/openapi/v2/order/query con credenciales Binance Pay.',
+                'El endpoint GET /sapi/v1/pay/transactions solo está disponible en entorno Production según la documentación oficial de Binance; Spot Testnet no soporta /sapi/v1/*.',
                 null,
                 400,
                 '/sapi/v1/pay/transactions'
             );
+        } elseif (! $connection->hasCredentials() && ! $connection->hasPayMerchantCredentials()) {
+            throw new BinanceApiException(
+                'No hay API Key y API Secret configuradas para consultar el historial de Binance Pay.',
+                null,
+                null,
+                '/sapi/v1/pay/transactions'
+            );
         }
 
-        // Refrescar órdenes Merchant Pay pendientes si existen credenciales Merchant (HMAC-SHA512)
+        // Mantener integración Merchant OpenAPI existente sin eliminarla
         if ($connection->hasPayMerchantCredentials()) {
             $pendingPayOrders = PayOrder::query()
                 ->whereHas('transaction', fn ($q) => $q->where('binance_connection_id', $connection->id))
@@ -71,13 +65,115 @@ class BinancePayService
                 );
                 if ($res['synced']) {
                     $stats[$res['action']]++;
+                    $liveExt = (string) ($res['data']['transactionId'] ?? $res['data']['prepayId'] ?? $res['data']['merchantTradeNo'] ?? '');
+                    if ($liveExt !== '') {
+                        $stats['external_ids'][] = $liveExt;
+                    }
                 } else {
                     $stats['skipped']++;
                 }
             }
         }
 
+        $stats['external_ids'] = array_values(array_unique(array_filter($stats['external_ids'])));
+
         return $stats;
+    }
+
+    /**
+     * Consulta GET /sapi/v1/pay/transactions respetando el límite oficial de 90 días por ventana,
+     * máximo 18 meses de histórico y límite de 100 registros por petición.
+     */
+    public function syncPersonalHistory(BinanceConnection $connection, ?Carbon $start = null, ?Carbon $end = null): array
+    {
+        $stats = ['found' => 0, 'inserted' => 0, 'updated' => 0, 'skipped' => 0, 'external_ids' => []];
+
+        if ($start === null && $end === null) {
+            $this->fetchPaginatedWindow($connection, null, null, $stats);
+
+            return $stats;
+        }
+
+        $effectiveEnd = ($end ?? now())->copy();
+        $minAllowedStart = now()->subMonths(18)->addMinutes(5);
+        $effectiveStart = ($start ?? now()->subDays(89))->copy();
+
+        if ($effectiveStart->lt($minAllowedStart)) {
+            $effectiveStart = $minAllowedStart;
+        }
+
+        // Segmentar en ventanas de máximo 89 días (límite oficial: 90 días por consulta)
+        $cursor = $effectiveStart->copy();
+        while ($cursor->lt($effectiveEnd)) {
+            $windowEnd = $cursor->copy()->addDays(89);
+            if ($windowEnd->gt($effectiveEnd)) {
+                $windowEnd = $effectiveEnd->copy();
+            }
+
+            $this->fetchPaginatedWindow($connection, $cursor, $windowEnd, $stats);
+            $cursor = $windowEnd->copy()->addSecond();
+        }
+
+        return $stats;
+    }
+
+    private function fetchPaginatedWindow(
+        BinanceConnection $connection,
+        ?Carbon $windowStart,
+        ?Carbon $windowEnd,
+        array &$stats
+    ): void {
+        $currentEndMs = $windowEnd?->getTimestampMs();
+        $startMs = $windowStart?->getTimestampMs();
+        $iterations = 0;
+
+        do {
+            $iterations++;
+            $params = ['limit' => 100];
+            if ($startMs !== null) {
+                $params['startTime'] = $startMs;
+            }
+            if ($currentEndMs !== null) {
+                $params['endTime'] = $currentEndMs;
+            }
+
+            $response = $this->api->signedGet($connection, '/sapi/v1/pay/transactions', $params);
+            $items = $response['data'] ?? [];
+            $count = is_array($items) ? count($items) : 0;
+
+            if ($count === 0) {
+                break;
+            }
+
+            $oldestTimeMs = null;
+            foreach ($items as $item) {
+                $stats['found']++;
+                $result = $this->upsertSapiPayTransaction($connection, $item);
+                $stats[$result]++;
+
+                $extId = (string) ($item['transactionId'] ?? $item['orderId'] ?? '');
+                if ($extId !== '') {
+                    $stats['external_ids'][] = $extId;
+                }
+
+                if (isset($item['transactionTime']) && is_numeric($item['transactionTime'])) {
+                    $txMs = (int) $item['transactionTime'];
+                    $oldestTimeMs = $oldestTimeMs === null ? $txMs : min($oldestTimeMs, $txMs);
+                }
+            }
+
+            if ($count < 100 || $oldestTimeMs === null) {
+                break;
+            }
+
+            $nextEndMs = $oldestTimeMs - 1;
+            if ($startMs !== null && $nextEndMs <= $startMs) {
+                break;
+            }
+
+            $currentEndMs = $nextEndMs;
+            usleep(120_000);
+        } while ($iterations < 20);
     }
 
     /**
@@ -119,17 +215,56 @@ class BinancePayService
 
         $currency = strtoupper((string) ($item['currency'] ?? 'USDT'));
         $rawAmount = (string) ($item['amount'] ?? '0');
-        $numericAmount = abs((float) $rawAmount);
-        $direction = ((float) $rawAmount) < 0 || strtoupper((string) ($item['orderType'] ?? '')) === 'PAY' ? 'OUT' : 'IN';
+        $signedFloat = (float) $rawAmount;
+        $numericAmount = abs($signedFloat);
+        $direction = $signedFloat < 0 ? 'OUT' : 'IN';
         $orderType = strtoupper((string) ($item['orderType'] ?? 'PAY'));
         $txTimeMs = $item['transactionTime'] ?? null;
-        $txDate = $txTimeMs ? Carbon::createFromTimestampMs((int) $txTimeMs) : now();
+        $txDate = $txTimeMs
+            ? Carbon::createFromTimestampMsUTC((int) $txTimeMs)->setTimezone(config('app.timezone', 'America/La_Paz'))
+            : now();
 
-        $productName = $item['note']
-            ?? ($item['goodsInfo']['goodsName'] ?? null)
-            ?? ($item['receiverInfo']['name'] ?? ($item['payerInfo']['name'] ?? null));
+        $orderId = isset($item['orderId']) && $item['orderId'] !== '' ? (string) $item['orderId'] : null;
+        $fee = isset($item['totalPaymentFee']) && is_numeric($item['totalPaymentFee'])
+            ? abs((float) $item['totalPaymentFee'])
+            : 0.0;
 
-        return DB::transaction(function () use ($connection, $item, $externalId, $currency, $numericAmount, $direction, $orderType, $txDate, $productName) {
+        [$payerName, $payerIdentifier] = $this->extractPartyInfo($item['payerInfo'] ?? null, $item['counterpartyId'] ?? null);
+        [$receiverName, $receiverIdentifier] = $this->extractPartyInfo($item['receiverInfo'] ?? null);
+
+        $note = $item['note'] ?? ($item['goodsInfo']['goodsName'] ?? null);
+        $walletTypeLabel = $this->formatWalletType($item['walletType'] ?? null);
+        $rawOrderStatus = isset($item['status']) ? strtoupper((string) $item['status']) : (isset($item['orderStatus']) ? strtoupper((string) $item['orderStatus']) : null);
+
+        $extraInfo = array_filter([
+            'payerInfo' => $item['payerInfo'] ?? null,
+            'receiverInfo' => $item['receiverInfo'] ?? null,
+            'fundsDetail' => $item['fundsDetail'] ?? null,
+            'walletTypes' => $item['walletTypes'] ?? null,
+            'goodsInfo' => $item['goodsInfo'] ?? null,
+            'counterpartyId' => $item['counterpartyId'] ?? null,
+        ], static fn ($v) => $v !== null && $v !== []);
+
+        return DB::transaction(function () use (
+            $connection,
+            $item,
+            $externalId,
+            $orderId,
+            $currency,
+            $numericAmount,
+            $fee,
+            $direction,
+            $orderType,
+            $txDate,
+            $payerName,
+            $payerIdentifier,
+            $receiverName,
+            $receiverIdentifier,
+            $note,
+            $walletTypeLabel,
+            $rawOrderStatus,
+            $extraInfo
+        ) {
             $asset = $this->resolveAsset($currency);
 
             $existing = Transaction::query()
@@ -138,9 +273,11 @@ class BinancePayService
                 ->where('external_id', $externalId)
                 ->first();
 
+            $normalizedTxStatus = $rawOrderStatus ? $this->normalizeMerchantStatus($rawOrderStatus) : Transaction::STATUS_COMPLETED;
+
             $transactionData = [
                 'asset_id' => $asset->id,
-                'order_number' => (string) ($item['orderId'] ?? $externalId),
+                'order_number' => $orderId,
                 'transaction_type' => 'PAY_'.$orderType,
                 'direction' => $direction,
                 'amount' => number_format($numericAmount, 8, '.', ''),
@@ -148,10 +285,10 @@ class BinancePayService
                 'total' => number_format($numericAmount, 8, '.', ''),
                 'fiat_currency' => null,
                 'fiat_amount' => null,
-                'fee' => '0.00000000',
-                'status' => Transaction::STATUS_COMPLETED,
+                'fee' => number_format($fee, 8, '.', ''),
+                'status' => $normalizedTxStatus,
                 'transaction_date' => $txDate,
-                'completed_at' => $txDate,
+                'completed_at' => $normalizedTxStatus === Transaction::STATUS_COMPLETED ? $txDate : null,
                 'raw_data' => $item,
             ];
 
@@ -171,13 +308,22 @@ class BinancePayService
             PayOrder::query()->updateOrCreate(
                 ['transaction_id' => $transaction->id],
                 [
-                    'merchant_trade_no' => isset($item['orderId']) ? (string) $item['orderId'] : null,
+                    'merchant_trade_no' => $orderId,
                     'prepay_id' => isset($item['prepayId']) ? (string) $item['prepayId'] : null,
                     'transaction_id_external' => $externalId,
-                    'product_name' => $productName ? mb_substr((string) $productName, 0, 255) : null,
+                    'order_type' => $orderType,
+                    'product_name' => $note ? mb_substr((string) $note, 0, 255) : null,
+                    'payer_name' => $payerName ? mb_substr($payerName, 0, 255) : null,
+                    'payer_identifier' => $payerIdentifier ? mb_substr($payerIdentifier, 0, 128) : null,
+                    'receiver_name' => $receiverName ? mb_substr($receiverName, 0, 255) : null,
+                    'receiver_identifier' => $receiverIdentifier ? mb_substr($receiverIdentifier, 0, 128) : null,
                     'currency' => $currency,
+                    'wallet_type' => $walletTypeLabel,
                     'amount' => number_format($numericAmount, 8, '.', ''),
-                    'order_status' => 'PAID',
+                    'total_payment_fee' => $fee > 0 ? number_format($fee, 8, '.', '') : null,
+                    'note' => $note ? (string) $note : null,
+                    'extra_info' => $extraInfo ?: null,
+                    'order_status' => $rawOrderStatus,
                     'paid_at' => $txDate,
                 ]
             );
@@ -202,8 +348,13 @@ class BinancePayService
         $rawStatus = strtoupper((string) ($data['status'] ?? 'INITIAL'));
         $normalizedStatus = $this->normalizeMerchantStatus($rawStatus);
 
-        $createTime = ! empty($data['createTime']) ? Carbon::createFromTimestampMs((int) $data['createTime']) : now();
-        $paidAt = ! empty($data['transactTime']) ? Carbon::createFromTimestampMs((int) $data['transactTime']) : ($normalizedStatus === Transaction::STATUS_COMPLETED ? $createTime : null);
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $createTime = ! empty($data['createTime'])
+            ? Carbon::createFromTimestampMsUTC((int) $data['createTime'])->setTimezone($appTz)
+            : now();
+        $paidAt = ! empty($data['transactTime'])
+            ? Carbon::createFromTimestampMsUTC((int) $data['transactTime'])->setTimezone($appTz)
+            : ($normalizedStatus === Transaction::STATUS_COMPLETED ? $createTime : null);
 
         return DB::transaction(function () use ($connection, $data, $externalId, $merchantTradeNo, $prepayId, $extTxId, $currency, $amount, $rawStatus, $normalizedStatus, $createTime, $paidAt) {
             $asset = $this->resolveAsset($currency);
@@ -248,6 +399,7 @@ class BinancePayService
                     'merchant_trade_no' => $merchantTradeNo ?: null,
                     'prepay_id' => $prepayId ?: null,
                     'transaction_id_external' => $extTxId ?: null,
+                    'order_type' => 'MERCHANT',
                     'product_name' => $data['productName'] ?? ($data['goods']['goodsName'] ?? null),
                     'currency' => $currency,
                     'amount' => number_format($amount, 8, '.', ''),
@@ -260,12 +412,56 @@ class BinancePayService
         });
     }
 
+    /**
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function extractPartyInfo(mixed $party, mixed $fallbackId = null): array
+    {
+        if (! is_array($party)) {
+            return [null, $fallbackId ? (string) $fallbackId : null];
+        }
+
+        $name = $party['name']
+            ?? $party['institutionName']
+            ?? null;
+
+        $identifier = $party['binanceId']
+            ?? $party['accountId']
+            ?? $party['email']
+            ?? $party['digitalWalletId']
+            ?? $party['cardNumber']
+            ?? $party['phoneNumber']
+            ?? $fallbackId;
+
+        return [
+            $name !== null && $name !== '' ? (string) $name : null,
+            $identifier !== null && $identifier !== '' ? (string) $identifier : null,
+        ];
+    }
+
+    private function formatWalletType(mixed $walletType): ?string
+    {
+        if ($walletType === null || $walletType === '') {
+            return null;
+        }
+
+        return match ((int) $walletType) {
+            1 => 'Funding (1)',
+            2 => 'Spot (2)',
+            3 => 'Cross Margin (3)',
+            4 => 'Isolated Margin (4)',
+            5 => 'Earn (5)',
+            6 => 'Fiat (6)',
+            default => 'Wallet '.$walletType,
+        };
+    }
+
     private function normalizeMerchantStatus(string $status): string
     {
         return match ($status) {
-            'PAID' => Transaction::STATUS_COMPLETED,
+            'PAID', 'COMPLETED', 'SUCCESS' => Transaction::STATUS_COMPLETED,
             'CANCELED', 'CANCELLED', 'EXPIRED' => Transaction::STATUS_CANCELLED,
-            'ERROR' => Transaction::STATUS_FAILED,
+            'ERROR', 'FAILED' => Transaction::STATUS_FAILED,
             default => Transaction::STATUS_PENDING,
         };
     }

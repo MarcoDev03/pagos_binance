@@ -10,6 +10,9 @@ class SyncLog extends Model
 {
     public const UPDATED_AT = null;
 
+    /** @var array<int, string> */
+    public array $liveExternalIds = [];
+
     public const STATUS_RUNNING = 'running';
     public const STATUS_SUCCESS = 'success';
     public const STATUS_PARTIAL = 'partial';

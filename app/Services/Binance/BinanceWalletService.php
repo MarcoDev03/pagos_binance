@@ -181,7 +181,10 @@ class BinanceWalletService
             7 => Transaction::STATUS_FAILED,
             default => Transaction::STATUS_PENDING,
         };
-        $insertTime = ! empty($item['insertTime']) ? Carbon::createFromTimestampMs((int) $item['insertTime']) : now();
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $insertTime = ! empty($item['insertTime'])
+            ? Carbon::createFromTimestampMsUTC((int) $item['insertTime'])->setTimezone($appTz)
+            : now();
 
         return $this->persistMovement(
             connection: $connection,
@@ -232,8 +235,9 @@ class BinanceWalletService
             3, 5 => Transaction::STATUS_FAILED,
             default => Transaction::STATUS_PENDING,
         };
-        $applyTime = ! empty($item['applyTime']) ? Carbon::parse((string) $item['applyTime']) : now();
-        $completeTime = ! empty($item['completeTime']) ? Carbon::parse((string) $item['completeTime']) : ($normalizedStatus === Transaction::STATUS_COMPLETED ? $applyTime : null);
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $applyTime = ! empty($item['applyTime']) ? Carbon::parse((string) $item['applyTime'], 'UTC')->setTimezone($appTz) : now();
+        $completeTime = ! empty($item['completeTime']) ? Carbon::parse((string) $item['completeTime'], 'UTC')->setTimezone($appTz) : ($normalizedStatus === Transaction::STATUS_COMPLETED ? $applyTime : null);
 
         return $this->persistMovement(
             connection: $connection,
@@ -272,7 +276,10 @@ class BinanceWalletService
             'FAILED' => Transaction::STATUS_FAILED,
             default => Transaction::STATUS_PENDING,
         };
-        $txDate = ! empty($row['timestamp']) ? Carbon::createFromTimestampMs((int) $row['timestamp']) : now();
+        $appTz = config('app.timezone', 'America/La_Paz');
+        $txDate = ! empty($row['timestamp'])
+            ? Carbon::createFromTimestampMsUTC((int) $row['timestamp'])->setTimezone($appTz)
+            : now();
 
         return $this->persistMovement(
             connection: $connection,

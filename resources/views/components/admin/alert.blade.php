@@ -5,6 +5,13 @@
     </div>
 @endif
 
+@if (session('info'))
+    <div class="alert border-0 d-flex align-items-center justify-content-between mb-4" style="background: rgba(59,130,246,0.14); color: #60a5fa;" role="alert">
+        <div><i class="bi bi-info-circle-fill me-2"></i>{{ session('info') }}</div>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="alert" aria-label="Cerrar"></button>
+    </div>
+@endif
+
 @if (session('error'))
     <div class="alert border-0 d-flex align-items-center justify-content-between mb-4" style="background: rgba(246,70,93,0.14); color: #f6465d;" role="alert">
         <div><i class="bi bi-exclamation-octagon-fill me-2"></i>{{ session('error') }}</div>

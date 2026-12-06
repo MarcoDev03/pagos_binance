@@ -4,6 +4,7 @@ return [
     'default_environment' => env('BINANCE_DEFAULT_ENV', 'production'),
     'recv_window' => (int) env('BINANCE_RECV_WINDOW', 5000),
     'timeout' => (int) env('BINANCE_REQUEST_TIMEOUT', 20),
+    'ca_bundle' => env('BINANCE_CA_BUNDLE'),
 
     'endpoints' => [
         'production' => [
