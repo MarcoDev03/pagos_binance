@@ -28,6 +28,10 @@ class BinanceSyncService
         int $lockWaitSeconds = 0,
         ?int $targetOrderId = null
     ): SyncLog {
+        if ($module === BinanceInternalTransferService::SYNC_MODULE) {
+            return app(BinanceInternalTransferService::class)->sync($connection, $start, $end);
+        }
+
         $lockKey = "binance_sync_{$connection->id}_{$module}";
         $lock = Cache::lock($lockKey, 300);
 
@@ -122,9 +126,18 @@ class BinanceSyncService
 
             if ($module === 'pay') {
                 if ($targetOrderId !== null) {
-                    $this->orderVerificationService->verifyPendingForOrder($targetOrderId, $liveExternalIds);
+                    $this->orderVerificationService->verifyPendingForOrder(
+                        $targetOrderId,
+                        $liveExternalIds,
+                        $connection->id,
+                        'GET /sapi/v1/pay/transactions'
+                    );
                 } else {
-                    $this->orderVerificationService->verifyPendingRequests($liveExternalIds);
+                    $this->orderVerificationService->verifyPendingRequests(
+                        $liveExternalIds,
+                        $connection->id,
+                        'GET /sapi/v1/pay/transactions'
+                    );
                 }
             }
         } catch (\Throwable $e) {

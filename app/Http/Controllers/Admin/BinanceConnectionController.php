@@ -17,10 +17,14 @@ class BinanceConnectionController extends Controller
         private readonly BinanceApiService $apiService,
     ) {}
 
-    public function index(): View
+    public function index(Request $request): View
     {
-        $connections = BinanceConnection::query()->orderBy('id')->get();
-        $primary = $connections->first();
+        $user = $request->user();
+        $primary = BinanceConnection::resolveForUser($user, true);
+        $connections = BinanceConnection::query()
+            ->visibleTo($user)
+            ->orderBy('id')
+            ->get();
 
         return view('admin.binance.configuration', [
             'connections' => $connections,
@@ -31,7 +35,12 @@ class BinanceConnectionController extends Controller
 
     public function update(SaveBinanceConnectionRequest $request, BinanceConnection $connection): RedirectResponse
     {
+        $this->authorizeOwnership($request, $connection);
         $validated = $request->validated();
+
+        if ($connection->user_id === null && $request->user()) {
+            $connection->user_id = $request->user()->id;
+        }
 
         $connection->name = $validated['name'];
         $connection->environment = $validated['environment'];
@@ -87,6 +96,8 @@ class BinanceConnectionController extends Controller
 
     public function testConnection(Request $request, BinanceConnection $connection): RedirectResponse
     {
+        $this->authorizeOwnership($request, $connection);
+
         $result = $this->apiService->testConnection($connection);
 
         SystemLog::record(
@@ -107,5 +118,39 @@ class BinanceConnectionController extends Controller
             ->route('admin.binance.configuration')
             ->with('success', $result['message'])
             ->with('test_result', $result);
+    }
+
+    public function disconnect(Request $request, BinanceConnection $connection): RedirectResponse
+    {
+        $this->authorizeOwnership($request, $connection);
+
+        $connection->forceFill([
+            'api_key' => null,
+            'api_secret_encrypted' => null,
+            'pay_api_key' => null,
+            'pay_api_secret_encrypted' => null,
+            'enabled' => false,
+            'connection_status' => BinanceConnection::STATUS_UNCONFIGURED,
+            'last_error' => null,
+            'last_connection_at' => null,
+        ])->save();
+
+        SystemLog::record(
+            'disconnect_connection',
+            'binance',
+            "Conexión Binance #{$connection->id} ({$connection->name}) desconectada y credenciales eliminadas.",
+            $request
+        );
+
+        return redirect()
+            ->route('admin.binance.configuration')
+            ->with('info', 'Cuenta Binance desconectada y credenciales cifradas eliminadas de forma segura.');
+    }
+
+    private function authorizeOwnership(Request $request, BinanceConnection $connection): void
+    {
+        if (! $connection->isOwnedBy($request->user())) {
+            abort(403, 'No tienes autorización para consultar o modificar la conexión Binance de otro administrador.');
+        }
     }
 }

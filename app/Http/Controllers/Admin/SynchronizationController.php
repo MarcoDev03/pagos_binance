@@ -25,9 +25,17 @@ class SynchronizationController extends Controller
 
     public function index(Request $request): View
     {
-        $connections = BinanceConnection::query()->orderBy('id')->get();
+        $user = $request->user();
+        BinanceConnection::resolveForUser($user, true);
+        $connectionIds = BinanceConnection::ownedIdsFor($user);
+
+        $connections = BinanceConnection::query()
+            ->visibleTo($user)
+            ->orderBy('id')
+            ->get();
         $syncLogs = SyncLog::query()
             ->with('binanceConnection')
+            ->whereIn('binance_connection_id', $connectionIds)
             ->when($request->input('module'), fn ($q, $m) => $q->where('module', $m))
             ->when($request->input('status'), fn ($q, $s) => $q->where('status', $s))
             ->latest('id')
@@ -50,6 +58,10 @@ class SynchronizationController extends Controller
         $validated = $request->validated();
         $connection = BinanceConnection::query()->findOrFail($validated['connection_id']);
 
+        if (! $connection->isOwnedBy($request->user())) {
+            abort(403, 'No tienes autorización para ejecutar sincronizaciones sobre la conexión Binance de otro administrador.');
+        }
+
         if (! $connection->enabled) {
             return redirect()
                 ->route('admin.synchronization.index')
@@ -63,17 +75,21 @@ class SynchronizationController extends Controller
             ? Carbon::parse($validated['date_to'])->endOfDay()->toIso8601String()
             : null;
 
-        $mode = $validated['execution_mode'] ?? 'queue';
+        $mode = $validated['execution_mode'] ?? 'sync';
         $modules = $validated['modules'];
 
         if ($mode === 'sync') {
             $start = $startIso ? Carbon::parse($startIso) : null;
             $end = $endIso ? Carbon::parse($endIso) : null;
             $results = [];
+            $errors = [];
 
             foreach ($modules as $module) {
                 $log = $this->syncService->syncModule($connection, $module, $start, $end);
-                $results[] = strtoupper($module).': '.$log->status." ({$log->records_inserted} nuevos, {$log->records_updated} act.)";
+                $results[] = strtoupper($module).': '.$log->status." ({$log->records_found} enc., {$log->records_inserted} nuevos, {$log->records_updated} act.)";
+                if ($log->status !== SyncLog::STATUS_SUCCESS) {
+                    $errors[] = strtoupper($module).': '.($log->error_message ?: 'Error desconocido');
+                }
             }
 
             SystemLog::record(
@@ -82,6 +98,12 @@ class SynchronizationController extends Controller
                 'Sincronización inmediata ejecutada para módulos: '.implode(', ', $modules),
                 $request
             );
+
+            if (! empty($errors)) {
+                return redirect()
+                    ->route('admin.synchronization.index')
+                    ->with('error', 'Error en sincronización -> '.implode(' | ', $errors));
+            }
 
             return redirect()
                 ->route('admin.synchronization.index')
@@ -104,10 +126,13 @@ class SynchronizationController extends Controller
             ->with('success', 'Sincronización encolada en segundo plano para: '.implode(', ', array_map('strtoupper', $modules)).'. El progreso se actualizará en el historial.');
     }
 
-    public function status(): JsonResponse
+    public function status(Request $request): JsonResponse
     {
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+
         $latest = SyncLog::query()
             ->with('binanceConnection:id,name')
+            ->whereIn('binance_connection_id', $connectionIds)
             ->latest('id')
             ->limit(10)
             ->get()
@@ -127,7 +152,10 @@ class SynchronizationController extends Controller
 
         return response()->json([
             'pending_jobs' => DB::table('jobs')->count(),
-            'running_count' => SyncLog::query()->where('status', SyncLog::STATUS_RUNNING)->count(),
+            'running_count' => SyncLog::query()
+                ->whereIn('binance_connection_id', $connectionIds)
+                ->where('status', SyncLog::STATUS_RUNNING)
+                ->count(),
             'logs' => $latest,
         ]);
     }

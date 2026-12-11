@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Storage;
 class PaymentSetting extends Model
 {
     protected $fillable = [
+        'user_id',
         'binance_pay_id',
         'qr_image_path',
         'instructions',
@@ -23,14 +24,43 @@ class PaymentSetting extends Model
         ];
     }
 
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'user_id');
+    }
+
     public function updater(): BelongsTo
     {
         return $this->belongsTo(User::class, 'updated_by');
     }
 
+    public static function forUser(?User $user): ?self
+    {
+        if (! $user) {
+            return null;
+        }
+
+        return static::forUserId($user->id);
+    }
+
+    public static function forUserId(?int $userId): ?self
+    {
+        if (! $userId) {
+            return null;
+        }
+
+        return static::query()
+            ->where('user_id', $userId)
+            ->orderBy('id')
+            ->first();
+    }
+
     public static function current(): ?self
     {
-        return static::query()->orderBy('id')->first();
+        return static::query()
+            ->orderByDesc('updated_at')
+            ->orderByDesc('id')
+            ->first();
     }
 
     public function hasQrImage(): bool

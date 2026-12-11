@@ -17,7 +17,7 @@ class RunSyncRequest extends FormRequest
         return [
             'connection_id' => ['required', 'integer', 'exists:binance_connections,id'],
             'modules' => ['required', 'array', 'min:1'],
-            'modules.*' => [Rule::in(['balances', 'pay', 'p2p', 'spot', 'wallet'])],
+            'modules.*' => [Rule::in(['binance_internal', 'balances', 'pay', 'p2p', 'spot', 'wallet'])],
             'date_from' => ['nullable', 'date'],
             'date_to' => ['nullable', 'date', 'after_or_equal:date_from'],
             'execution_mode' => ['nullable', Rule::in(['queue', 'sync'])],

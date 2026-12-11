@@ -17,6 +17,8 @@ class UpdateBinancePaySettingRequest extends FormRequest
             'binance_pay_id' => ['nullable', 'string', 'max:32', 'regex:/^\d+$/'],
             'qr_image' => ['nullable', 'image', 'mimes:png,jpg,jpeg,webp', 'max:2048'],
             'instructions' => ['nullable', 'string', 'max:1000'],
+            'is_active' => ['nullable', 'boolean'],
+            'has_active_toggle' => ['nullable', 'string'],
         ];
     }
 

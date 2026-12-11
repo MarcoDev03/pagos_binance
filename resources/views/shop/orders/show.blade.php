@@ -56,7 +56,12 @@
                     @forelse ($order->verificationRequests as $vr)
                         <div class="p-3 rounded border border-secondary mb-2" style="background: #12161c;">
                             <div class="d-flex justify-content-between align-items-center mb-1">
-                                <span class="font-mono-num small text-white">Código: {{ $vr->submitted_code }}</span>
+                                <span class="small text-white">
+                                    Intento #{{ $vr->attempt_number }}
+                                    @if ($vr->receipt_original_name)
+                                        · <span class="text-secondary">{{ $vr->receipt_original_name }}</span>
+                                    @endif
+                                </span>
                                 <x-admin.status-badge :status="$vr->status" />
                             </div>
                             <div class="small text-secondary">
@@ -66,18 +71,13 @@
                                 @endif
                             </div>
                             @if ($vr->status === \App\Models\PaymentVerificationRequest::STATUS_RECHAZADA)
-                                @php
-                                    $safeOutcomeMsg = match ($vr->verification_outcome) {
-                                        \App\Models\PaymentVerificationRequest::OUTCOME_NO_PAYMENTS => 'No se recibió ningún pago',
-                                        \App\Models\PaymentVerificationRequest::OUTCOME_API_ERROR => 'No fue posible verificar el pago',
-                                        default => 'Error en la verificación',
-                                    };
-                                @endphp
-                                <div class="small text-warning mt-1">{{ $safeOutcomeMsg }}</div>
+                                <div class="small text-warning mt-1">
+                                    {{ \App\Services\Shop\OrderPaymentVerificationService::customerMessageForOutcome($vr->verification_outcome) }}
+                                </div>
                             @endif
                         </div>
                     @empty
-                        <p class="small text-secondary mb-0">Aún no has enviado un código de transacción para este pedido.</p>
+                        <p class="small text-secondary mb-0">Aún no has subido una captura de comprobante para este pedido.</p>
                     @endforelse
                 </div>
             </div>
@@ -85,43 +85,68 @@
 
         <div class="col-12 col-lg-5">
             @if (! $order->isPaid())
+                @php
+                    $showUploadDirectly = $order->verificationRequests->isNotEmpty()
+                        || $order->status === \App\Models\Order::STATUS_PENDIENTE_VERIFICACION
+                        || $order->status === \App\Models\Order::STATUS_RECHAZADO;
+                @endphp
                 <div id="orderPaymentCard" class="bn-card mb-4">
                     <div class="bn-card-header">
-                        <h2 class="bn-card-title text-warning">Opciones de pago Binance Pay</h2>
+                        <h2 class="bn-card-title text-warning">Opciones de pago Binance</h2>
                     </div>
                     <div class="bn-card-body">
                         <div class="mb-3 text-center p-3 rounded border border-secondary" style="background: #12161c;">
-                            <div class="small fw-semibold text-white mb-2">Opción A: Binance Pay QR</div>
+                            <div class="small fw-semibold text-white mb-2">Opción A: QR de Binance</div>
                             @if ($paymentSetting?->hasQrImage())
-                                <img src="{{ route('compras.qr-image', ['v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}" alt="QR Binance Pay" class="img-fluid rounded bg-white p-2" style="max-height: 190px;">
+                                <img src="{{ route('compras.qr-image', ['order' => $order->id, 'v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}" alt="QR Binance" class="img-fluid rounded bg-white p-2" style="max-height: 190px;">
                             @else
-                                <div class="small text-warning">QR no configurado por el administrador.</div>
+                                <div class="small text-warning">QR no configurado por el vendedor.</div>
                             @endif
                         </div>
 
                         <div class="mb-3 p-3 rounded border border-secondary" style="background: #12161c;">
-                            <div class="small fw-semibold text-white mb-2">Opción B: Identificador Binance Pay</div>
-                            @if ($paymentSetting?->hasPayId())
+                            <div class="small fw-semibold text-white mb-2">Opción B: Identificador Binance</div>
+                            @php $displayPayId = $paymentSetting?->binance_pay_id ?: $paymentSetting?->binance_uid; @endphp
+                            @if (! empty($displayPayId))
                                 <div class="input-group input-group-sm">
-                                    <input type="text" id="detailPayId" class="form-control font-mono-num text-warning fw-bold" value="{{ $paymentSetting->binance_pay_id }}" readonly>
-                                    <button type="button" class="btn btn-dark-outline" onclick="navigator.clipboard?.writeText('{{ $paymentSetting->binance_pay_id }}')">Copiar</button>
+                                    <input type="text" id="detailPayId" class="form-control font-mono-num text-warning fw-bold" value="{{ $displayPayId }}" readonly>
+                                    <button type="button" class="btn btn-dark-outline" onclick="navigator.clipboard?.writeText('{{ $displayPayId }}')">Copiar</button>
                                 </div>
                             @else
-                                <div class="small text-warning">Identificador numérico no configurado por el administrador.</div>
+                                <div class="small text-warning">Identificador no configurado por el vendedor.</div>
                             @endif
                         </div>
 
-                        <div id="orderVerifyFeedback" class="alert border-0 small d-none" role="alert"></div>
+                        <div id="orderVerifyFeedback" class="alert border-0 small {{ session('error') ? '' : 'd-none' }}" role="alert" style="{{ session('error') ? 'background: rgba(246,70,93,0.14); color: #f6465d;' : '' }}">{{ session('error') }}</div>
 
-                        <form id="orderVerifyForm" method="POST" action="{{ route('compras.orders.verify', $order) }}">
+                        @if (! $showUploadDirectly)
+                            <div id="orderAlreadyPaidCta" class="mb-2">
+                                <button type="button" id="btnOrderAlreadyPaid" class="btn btn-binance w-100">
+                                    <i class="bi bi-check2-circle me-1"></i> Ya pagué
+                                </button>
+                            </div>
+                        @endif
+
+                        <form id="orderVerifyForm" method="POST" action="{{ route('compras.orders.verify', $order) }}" enctype="multipart/form-data" class="{{ $showUploadDirectly ? '' : 'd-none' }}">
                             @csrf
-                            <label for="orderTransactionCodeInput" class="form-label">Enviar código de transacción (Order ID o transactionId)</label>
-                            <input type="text" id="orderTransactionCodeInput" name="transaction_code" value="{{ old('transaction_code', $order->submitted_transaction_code) }}" class="form-control font-mono-num mb-2" placeholder="Ej. P_A2624PQ47W571114" required>
+                            <label for="orderReceiptImageInput" class="form-label">Sube la captura del comprobante de Binance (JPG, JPEG, PNG)</label>
+                            <input type="file" id="orderReceiptImageInput" name="receipt_image" class="form-control mb-2" accept="image/png,image/jpeg,.jpg,.jpeg,.png" required>
+                            <div id="orderReceiptInfo" class="small text-secondary mb-2 d-none">
+                                Archivo: <span id="orderReceiptFileName" class="text-white font-mono-num"></span>
+                            </div>
+                            <div id="orderReceiptPreviewBox" class="mb-3 p-2 rounded border border-secondary text-center d-none" style="background: #12161c;">
+                                <img id="orderReceiptPreviewImg" src="" alt="Vista previa del comprobante" class="img-fluid rounded border border-secondary mb-2" style="max-height: 210px; object-fit: contain;">
+                                <div>
+                                    <button type="button" id="btnOrderReplaceReceipt" class="btn btn-dark-outline btn-sm">
+                                        <i class="bi bi-arrow-repeat me-1"></i> Reemplazar imagen
+                                    </button>
+                                </div>
+                            </div>
                             <div class="form-text text-secondary mb-3">
-                                Encuentra este código en Binance → Binance Pay → Historial de transacciones → Detalles del pago.
+                                Sube la captura completa del comprobante donde sea visible el <strong>ID de orden</strong>. No necesitas digitar ningún código.
                             </div>
                             <button type="submit" id="btnOrderDetailVerify" class="btn btn-binance w-100">
-                                <i class="bi bi-shield-check me-1"></i> Verificar compra
+                                <i class="bi bi-shield-check me-1"></i> Verificar pago
                             </button>
                         </form>
                     </div>
@@ -129,14 +154,13 @@
 
                 <div id="orderVerifiedSuccessCard" class="bn-card d-none">
                     <div class="bn-card-header">
-                        <h2 class="bn-card-title text-success"><i class="bi bi-patch-check-fill me-2"></i>¡Pago exitoso y verificado!</h2>
+                        <h2 class="bn-card-title text-success"><i class="bi bi-patch-check-fill me-2"></i>Pago verificado correctamente</h2>
                     </div>
                     <div class="bn-card-body small">
-                        <p class="text-success fw-semibold mb-2">Tu pago fue verificado directamente con Binance Pay.</p>
+                        <p class="text-success fw-semibold mb-2">Tu pago fue verificado automáticamente.</p>
                         <dl class="row g-2 mb-0">
                             <dt class="col-5 text-secondary">Estado</dt><dd class="col-7"><span class="badge badge-soft-success fw-semibold">VERIFICADO</span></dd>
                             <dt class="col-5 text-secondary">Total verificado</dt><dd class="col-7 font-mono-num text-success">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} USDT</dd>
-                            <dt class="col-5 text-secondary">Código enviado</dt><dd class="col-7 font-mono-num" id="verifiedSuccessCode">{{ $order->submitted_transaction_code }}</dd>
                             <dt class="col-5 text-secondary">Fecha verificación</dt><dd class="col-7 font-mono-num" id="verifiedSuccessAt">—</dd>
                         </dl>
                     </div>
@@ -169,7 +193,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!form) return;
 
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-    const input = document.getElementById('orderTransactionCodeInput');
+    const fileInput = document.getElementById('orderReceiptImageInput');
+    const replaceBtn = document.getElementById('btnOrderReplaceReceipt');
+    const alreadyPaidBtn = document.getElementById('btnOrderAlreadyPaid');
+    const alreadyPaidCta = document.getElementById('orderAlreadyPaidCta');
     const submitBtn = document.getElementById('btnOrderDetailVerify');
     const feedback = document.getElementById('orderVerifyFeedback');
     const statusBadgeWrap = document.getElementById('orderDetailStatusBadge');
@@ -178,6 +205,52 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusUrl = @json(route('compras.orders.status', $order));
     let hideErrorTimer = null;
     let pollTimer = null;
+    let isSubmitting = false;
+
+    alreadyPaidBtn?.addEventListener('click', () => {
+        alreadyPaidCta?.classList.add('d-none');
+        form.classList.remove('d-none');
+    });
+
+    fileInput?.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        const infoBox = document.getElementById('orderReceiptInfo');
+        const nameEl = document.getElementById('orderReceiptFileName');
+        const previewBox = document.getElementById('orderReceiptPreviewBox');
+        const previewImg = document.getElementById('orderReceiptPreviewImg');
+
+        if (!file) {
+            infoBox?.classList.add('d-none');
+            previewBox?.classList.add('d-none');
+            if (previewImg) previewImg.src = '';
+            return;
+        }
+
+        const allowedTypes = ['image/jpeg', 'image/png'];
+        if (!allowedTypes.includes(file.type) && !/\.(jpe?g|png)$/i.test(file.name)) {
+            fileInput.value = '';
+            infoBox?.classList.add('d-none');
+            previewBox?.classList.add('d-none');
+            showFeedback('error', 'Formato no admitido. Sube una imagen JPG, JPEG o PNG.');
+            return;
+        }
+
+        if (nameEl) nameEl.textContent = file.name;
+        infoBox?.classList.remove('d-none');
+
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            if (previewImg && ev.target?.result) {
+                previewImg.src = ev.target.result;
+                previewBox?.classList.remove('d-none');
+            }
+        };
+        reader.readAsDataURL(file);
+    });
+
+    replaceBtn?.addEventListener('click', () => {
+        fileInput?.click();
+    });
 
     const setBadge = (status) => {
         if (!statusBadgeWrap) return;
@@ -211,10 +284,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const setControlsEnabled = (enabled) => {
         submitBtn.disabled = !enabled;
-        input.disabled = !enabled;
+        if (fileInput) fileInput.disabled = !enabled;
+        if (replaceBtn) replaceBtn.disabled = !enabled;
         submitBtn.innerHTML = enabled
-            ? '<i class="bi bi-shield-check me-1"></i> Verificar compra'
-            : '<span class="spinner-border spinner-border-sm me-1"></span> Verificando compra...';
+            ? '<i class="bi bi-shield-check me-1"></i> Verificar pago'
+            : '<span class="spinner-border spinner-border-sm me-1"></span> Verificando pago...';
     };
 
     const showSuccessState = (data) => {
@@ -222,34 +296,25 @@ document.addEventListener('DOMContentLoaded', () => {
         setBadge('VERIFICADO');
         if (paymentCard) paymentCard.classList.add('d-none');
         if (successCard) {
-            document.getElementById('verifiedSuccessCode').textContent = input.value.trim();
-            document.getElementById('verifiedSuccessAt').textContent = data.verified_at || 'Ahora';
+            const atEl = document.getElementById('verifiedSuccessAt');
+            if (atEl) atEl.textContent = data.verified_at || 'Ahora';
             successCard.classList.remove('d-none');
         }
     };
 
-    const showPendingRetryOutcome = (outcome) => {
+    const showPendingRetryOutcome = (outcome, message) => {
         if (pollTimer) clearInterval(pollTimer);
         setBadge('PENDIENTE DE VERIFICACIÓN');
 
         if (outcome === 'api_error') {
-            showFeedback('warning', 'No fue posible verificar el pago');
+            showFeedback('warning', message || 'No se pudo consultar Binance. Inténtalo nuevamente');
             setControlsEnabled(true);
             return;
         }
 
-        const msg = outcome === 'no_payments'
-            ? 'No se recibió ningún pago'
-            : 'Error en la verificación';
-        const tone = outcome === 'no_payments' ? 'warning' : 'error';
-
-        showFeedback(tone, msg);
-        hideErrorTimer = setTimeout(() => {
-            feedback.classList.add('d-none');
-            setControlsEnabled(true);
-            input.focus();
-            input.select();
-        }, 3000);
+        const tone = (outcome === 'no_payments' || outcome === 'unconfirmed' || outcome === 'unidentified') ? 'warning' : 'error';
+        showFeedback(tone, message || 'El código no coincide');
+        setControlsEnabled(true);
     };
 
     const startPolling = () => {
@@ -264,7 +329,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (state.is_paid || state.status === 'VERIFICADO' || state.outcome === 'verified') {
                     showSuccessState(state);
                 } else {
-                    showPendingRetryOutcome(state.outcome || 'mismatch');
+                    showPendingRetryOutcome(state.outcome || 'mismatch', state.message);
                 }
             } catch (_) {}
         }, 1200);
@@ -272,25 +337,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const code = input.value.trim();
-        if (!code) {
-            showFeedback('error', 'Ingresa el Order ID o transactionId de Binance Pay.');
+        if (isSubmitting) return;
+
+        const file = fileInput?.files?.[0];
+        if (!file) {
+            showFeedback('error', 'Selecciona una captura de pantalla del comprobante antes de continuar.');
             return;
         }
 
+        isSubmitting = true;
         setBadge('VERIFICANDO');
         setControlsEnabled(false);
-        showFeedback('warning', 'Verificación en proceso: consultando historial real de Binance Pay...');
+        showFeedback('warning', 'Procesando comprobante OCR y verificando pago con Binance...');
 
         try {
+            const formData = new FormData();
+            formData.append('receipt_image', file);
+
             const resp = await fetch(form.action, {
                 method: 'POST',
                 headers: {
                     'Accept': 'application/json',
-                    'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': csrfToken,
                 },
-                body: JSON.stringify({ transaction_code: code })
+                body: formData
             });
 
             const data = await resp.json();
@@ -302,7 +372,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!resp.ok) {
                 setBadge('PENDIENTE DE VERIFICACIÓN');
-                showFeedback('error', data.errors?.transaction_code?.[0] || data.message || 'Error en la verificación');
+                showFeedback('error', data.errors?.receipt_image?.[0] || data.message || 'El código no coincide');
                 setControlsEnabled(true);
                 return;
             }
@@ -317,11 +387,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
-            showPendingRetryOutcome(data.outcome || (data.connection_error ? 'api_error' : 'mismatch'));
+            showPendingRetryOutcome(data.outcome || (data.connection_error ? 'api_error' : 'mismatch'), data.message);
         } catch (_) {
             setBadge('PENDIENTE DE VERIFICACIÓN');
-            showFeedback('warning', 'No fue posible verificar el pago');
+            showFeedback('warning', 'No se pudo consultar Binance. Inténtalo nuevamente');
             setControlsEnabled(true);
+        } finally {
+            isSubmitting = false;
         }
     });
 });

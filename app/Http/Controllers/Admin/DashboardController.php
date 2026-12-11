@@ -4,47 +4,48 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\BinanceConnection;
+use App\Models\PaymentSetting;
 use App\Models\SyncLog;
 use App\Services\Admin\DashboardAnalyticsService;
-use App\Services\Admin\DateRangeResolver;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 class DashboardController extends Controller
 {
     public function __construct(
-        private readonly DateRangeResolver $dateRangeResolver,
         private readonly DashboardAnalyticsService $analytics,
     ) {}
 
     public function index(Request $request): View
     {
-        $resolved = $this->dateRangeResolver->resolve($request, '30d');
-        $connectionId = $request->integer('connection_id') ?: null;
+        $dateFrom = $request->input('date_from', now()->subDays(29)->toDateString());
+        $dateTo = $request->input('date_to', now()->toDateString());
 
-        $summary = $this->analytics->buildSummary($resolved['from'], $resolved['to'], $connectionId);
-        $connections = BinanceConnection::query()->orderBy('id')->get();
-        $activeConnection = $connectionId
-            ? $connections->firstWhere('id', $connectionId)
-            : ($connections->firstWhere('enabled', true) ?? $connections->first());
+        $from = Carbon::parse($dateFrom)->startOfDay();
+        $to = Carbon::parse($dateTo)->endOfDay();
 
-        $recentSyncLogs = SyncLog::query()
-            ->with('binanceConnection')
+        $user = $request->user();
+        $activeConnection = BinanceConnection::resolveForUser($user, false);
+        $connectionIds = BinanceConnection::ownedIdsFor($user);
+
+        $summary = $this->analytics->buildCommercialSummary($from, $to, $connectionIds);
+
+        $paymentSetting = PaymentSetting::forUser($user);
+
+        $lastSync = SyncLog::query()
+            ->whereIn('binance_connection_id', $connectionIds)
+            ->whereIn('module', ['pay', 'binance_internal'])
             ->latest('id')
-            ->limit(5)
-            ->get();
+            ->first();
 
         return view('admin.dashboard.index', [
-            'kpis' => $summary['kpis'],
-            'charts' => $summary['charts'],
-            'latestTransactions' => $summary['latest_transactions'],
-            'connections' => $connections,
+            'summary' => $summary,
+            'dateFrom' => $dateFrom,
+            'dateTo' => $dateTo,
             'activeConnection' => $activeConnection,
-            'selectedConnectionId' => $connectionId,
-            'range' => $resolved['range'],
-            'dateFrom' => $resolved['from_input'],
-            'dateTo' => $resolved['to_input'],
-            'recentSyncLogs' => $recentSyncLogs,
+            'paymentSetting' => $paymentSetting,
+            'lastSync' => $lastSync,
         ]);
     }
 }

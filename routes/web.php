@@ -1,11 +1,14 @@
 <?php
 
 use App\Http\Controllers\Admin\AdminOrderController;
+use App\Http\Controllers\Admin\AdminSalesController;
 use App\Http\Controllers\Admin\BalanceController;
 use App\Http\Controllers\Admin\BinanceConnectionController;
+use App\Http\Controllers\Admin\BinanceInternalTransferController;
 use App\Http\Controllers\Admin\BinancePayController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\DepositController;
+use App\Http\Controllers\Admin\OcrTestController;
 use App\Http\Controllers\Admin\P2PController;
 use App\Http\Controllers\Admin\ProductController;
 use App\Http\Controllers\Admin\ReportController;
@@ -20,6 +23,7 @@ use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Admin\WalletController;
 use App\Http\Controllers\Admin\WithdrawalController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\PasswordChangeController;
 use App\Http\Controllers\Shop\ShopController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
@@ -44,16 +48,33 @@ Route::post('/logout', [LoginController::class, 'logout'])
     ->middleware('auth')
     ->name('logout');
 
+Route::middleware(['auth', 'active'])->group(function (): void {
+    Route::get('/cambiar-contrasena', [PasswordChangeController::class, 'showForm'])->name('password.change.form');
+    Route::post('/cambiar-contrasena', [PasswordChangeController::class, 'update'])->name('password.change.update');
+});
+
 Route::prefix('admin')
     ->name('admin.')
-    ->middleware(['auth', 'active', 'throttle:admin-panel'])
+    ->middleware(['auth', 'active', 'password.changed', 'throttle:admin-panel'])
     ->group(function (): void {
         Route::get('/dashboard', [DashboardController::class, 'index'])
             ->middleware('permission:dashboard.view')
             ->name('dashboard');
 
-        // Configuración API de Binance
+        // Configuración API de Binance y módulo Binance — Transferencias internas
         Route::prefix('binance')->name('binance.')->group(function (): void {
+            Route::get('/', [BinanceInternalTransferController::class, 'index'])
+                ->middleware('permission:binance.internal.view')
+                ->name('internal.index');
+
+            Route::post('/sync', [BinanceInternalTransferController::class, 'syncNow'])
+                ->middleware(['permission:binance.internal.view', 'permission:sync.run', 'throttle:sync-actions'])
+                ->name('internal.sync');
+
+            Route::get('/export/csv', [BinanceInternalTransferController::class, 'exportCsv'])
+                ->middleware('permission:binance.internal.view')
+                ->name('internal.export.csv');
+
             Route::get('/configuration', [BinanceConnectionController::class, 'index'])
                 ->middleware('permission:binance.configure')
                 ->name('configuration');
@@ -65,6 +86,10 @@ Route::prefix('admin')
             Route::post('/test-connection/{connection}', [BinanceConnectionController::class, 'testConnection'])
                 ->middleware(['permission:binance.test', 'throttle:sync-actions'])
                 ->name('test');
+
+            Route::post('/disconnect/{connection}', [BinanceConnectionController::class, 'disconnect'])
+                ->middleware('permission:binance.configure')
+                ->name('disconnect');
         });
 
         // Binance Pay
@@ -124,6 +149,9 @@ Route::prefix('admin')
         // Balances de activos
         Route::prefix('balances')->name('balances.')->middleware('permission:balances.view')->group(function (): void {
             Route::get('/', [BalanceController::class, 'index'])->name('index');
+            Route::post('/sync', [BalanceController::class, 'syncNow'])
+                ->middleware(['permission:sync.run', 'throttle:sync-actions'])
+                ->name('sync');
             Route::get('/export/csv', [BalanceController::class, 'exportCsv'])->name('export.csv');
         });
 
@@ -168,10 +196,15 @@ Route::prefix('admin')
             Route::get('/', [SettingController::class, 'index'])->name('index');
             Route::put('/', [SettingController::class, 'update'])->name('update');
             Route::put('/binance-pay', [SettingController::class, 'updateBinancePay'])->name('binance-pay.update');
+            Route::get('/binance-pay/qr', [SettingController::class, 'showMyQrImage'])->name('binance-pay.qr');
             Route::delete('/binance-pay/qr', [SettingController::class, 'deleteBinancePayQr'])->name('binance-pay.qr.delete');
         });
 
-        // Gestión administrativa de Productos y Pedidos de Compras
+        Route::get('/payment-settings', [SettingController::class, 'paymentSettings'])
+            ->middleware('permission:settings.manage')
+            ->name('payment-settings.index');
+
+        // Gestión administrativa de Productos, Pedidos y Ventas
         Route::prefix('products')->name('products.')->middleware('permission:products.manage')->group(function (): void {
             Route::get('/', [ProductController::class, 'index'])->name('index');
             Route::post('/', [ProductController::class, 'store'])->name('store');
@@ -180,24 +213,43 @@ Route::prefix('admin')
             Route::delete('/{product}', [ProductController::class, 'destroy'])->name('destroy');
         });
 
+        Route::prefix('sales')->name('sales.')->middleware('permission:orders.manage')->group(function (): void {
+            Route::get('/', [AdminSalesController::class, 'index'])->name('index');
+            Route::get('/export/csv', [AdminSalesController::class, 'exportCsv'])->name('export.csv');
+        });
+
         Route::prefix('orders')->name('orders.')->middleware('permission:orders.manage')->group(function (): void {
             Route::get('/', [AdminOrderController::class, 'index'])->name('index');
             Route::get('/notifications', [AdminOrderController::class, 'notifications'])->name('notifications');
             Route::post('/notifications/ack', [AdminOrderController::class, 'ackNotifications'])->name('notifications.ack');
             Route::get('/{order}', [AdminOrderController::class, 'show'])->name('show');
+            Route::get('/{order}/comprobante/{verificationRequest}', [AdminOrderController::class, 'receiptImage'])->name('receipt');
             Route::post('/{order}/retry-verification', [AdminOrderController::class, 'retryVerification'])->name('retry');
+            Route::post('/{order}/complete', [AdminOrderController::class, 'complete'])->name('complete');
+            Route::post('/{order}/cancel', [AdminOrderController::class, 'cancel'])->name('cancel');
             Route::post('/{order}/reject', [AdminOrderController::class, 'reject'])->name('reject');
         });
 
         Route::get('/logs', [SystemLogController::class, 'index'])
             ->middleware('permission:logs.view')
             ->name('logs.index');
+
+        // Herramienta independiente de pruebas OCR (Tesseract)
+        Route::prefix('ocr-test')
+            ->name('ocr-test.')
+            ->middleware('permission:dashboard.view|pay.view|binance.internal.view|orders.manage|products.manage|settings.manage')
+            ->group(function (): void {
+                Route::get('/', [OcrTestController::class, 'index'])->name('index');
+                Route::post('/analyze', [OcrTestController::class, 'analyze'])
+                    ->middleware('throttle:sync-actions')
+                    ->name('analyze');
+            });
     });
 
 // Módulo de Compras (accesible para Usuario de Compras y Superusuario)
 Route::prefix('compras')
     ->name('compras.')
-    ->middleware(['auth', 'active', 'throttle:shop-panel'])
+    ->middleware(['auth', 'active', 'password.changed', 'throttle:shop-panel'])
     ->group(function (): void {
         Route::middleware('permission:shop.view')->group(function (): void {
             Route::get('/', [ShopController::class, 'index'])->name('index');

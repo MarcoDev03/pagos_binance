@@ -32,20 +32,22 @@ class BinancePayController extends Controller
 
     public function index(Request $request): View
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first()
-            ?? BinanceConnection::query()->first();
+        $user = $request->user();
+        $connection = BinanceConnection::resolveForUser($user, true);
+        $connectionIds = BinanceConnection::ownedIdsFor($user);
 
         $query = $this->buildPayQuery($request);
 
         $transactions = $query->paginate(20)->withQueryString();
 
         $summary = [
-            'total_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->count(),
-            'in_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->where('direction', 'IN')->count(),
-            'out_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->where('direction', 'OUT')->count(),
+            'total_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->whereIn('binance_connection_id', $connectionIds)->count(),
+            'in_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->whereIn('binance_connection_id', $connectionIds)->where('direction', 'IN')->count(),
+            'out_count' => Transaction::query()->where('module', Transaction::MODULE_PAY)->whereIn('binance_connection_id', $connectionIds)->where('direction', 'OUT')->count(),
         ];
 
         $orderTypes = PayOrder::query()
+            ->whereHas('transaction', fn (Builder $q) => $q->whereIn('binance_connection_id', $connectionIds))
             ->whereNotNull('order_type')
             ->distinct()
             ->orderBy('order_type')
@@ -53,6 +55,7 @@ class BinancePayController extends Controller
 
         $lastPaySync = SyncLog::query()
             ->where('module', Transaction::MODULE_PAY)
+            ->whereIn('binance_connection_id', $connectionIds)
             ->latest('id')
             ->first();
 
@@ -68,8 +71,7 @@ class BinancePayController extends Controller
 
     public function syncNow(Request $request): RedirectResponse
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first()
-            ?? BinanceConnection::query()->first();
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
         if (! $connection) {
             return redirect()
@@ -141,9 +143,9 @@ class BinancePayController extends Controller
 
     public function queryOrder(QueryPayOrderRequest $request): RedirectResponse
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first();
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
-        if (! $connection || ! $connection->hasPayMerchantCredentials()) {
+        if (! $connection || ! $connection->enabled || ! $connection->hasPayMerchantCredentials()) {
             return redirect()
                 ->route('admin.pay.index')
                 ->with('error', 'Debes configurar credenciales de Binance Pay Merchant (Certificate-SN y Secret Key) en Configuración API para consultar órdenes Merchant específicas.');
@@ -203,9 +205,12 @@ class BinancePayController extends Controller
 
     private function buildPayQuery(Request $request): Builder
     {
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+
         $query = Transaction::query()
             ->with(['asset', 'payOrder', 'binanceConnection'])
-            ->where('module', Transaction::MODULE_PAY);
+            ->where('module', Transaction::MODULE_PAY)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         if ($orderType = $request->input('order_type')) {
             $query->whereHas('payOrder', fn (Builder $q) => $q->where('order_type', strtoupper($orderType)));

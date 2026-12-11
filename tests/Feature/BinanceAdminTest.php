@@ -546,4 +546,90 @@ class BinanceAdminTest extends TestCase
             ->assertOk()
             ->assertSeeInOrder(['Últ. sync:', '03/12 17:55']);
     }
+
+    public function test_balances_sync_calculates_free_locked_total_and_wallet_breakdown_or_reports_api_error(): void
+    {
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => now()->getTimestampMs()], 200),
+            'https://api.binance.com/api/v3/account*' => Http::response([
+                'accountType' => 'SPOT',
+                'balances' => [
+                    ['asset' => 'USDT', 'free' => '10.25000000', 'locked' => '2.75000000'],
+                    ['asset' => 'BTC', 'free' => '0.00000000', 'locked' => '0.00000000'],
+                ],
+            ], 200),
+            'https://api.binance.com/sapi/v1/asset/wallet/balance*' => Http::response([
+                ['walletName' => 'Spot', 'balance' => '13.00000000', 'activate' => true],
+                ['walletName' => 'Funding', 'balance' => '5.00000000', 'activate' => true],
+            ], 200),
+        ]);
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.balances.sync'))
+            ->assertRedirect(route('admin.balances.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('account_balances', [
+            'binance_connection_id' => $this->connection->id,
+            'free_balance' => '10.25000000',
+            'locked_balance' => '2.75000000',
+            'total_balance' => '13.00000000',
+        ]);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.balances.index'))
+            ->assertOk()
+            ->assertSee('10.25000000')
+            ->assertSee('2.75000000')
+            ->assertSee('13.00000000')
+            ->assertSee('Funding')
+            ->assertSee('5 USDT');
+    }
+
+    public function test_balances_sync_records_zero_usdt_when_balance_is_zero(): void
+    {
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => now()->getTimestampMs()], 200),
+            'https://api.binance.com/api/v3/account*' => Http::response([
+                'accountType' => 'SPOT',
+                'balances' => [
+                    ['asset' => 'USDT', 'free' => '0.00000000', 'locked' => '0.00000000'],
+                ],
+            ], 200),
+            'https://api.binance.com/sapi/v1/asset/wallet/balance*' => Http::response([], 200),
+        ]);
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.balances.sync'))
+            ->assertRedirect(route('admin.balances.index'))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('account_balances', [
+            'binance_connection_id' => $this->connection->id,
+            'free_balance' => '0.00000000',
+            'locked_balance' => '0.00000000',
+            'total_balance' => '0.00000000',
+        ]);
+    }
+
+    public function test_synchronization_defaults_to_immediate_and_reports_api_failure_honestly(): void
+    {
+        Http::fake([
+            'https://api.binance.com/api/v3/time' => Http::response(['serverTime' => now()->getTimestampMs()], 200),
+            'https://api.binance.com/api/v3/account*' => Http::response(['code' => -2015, 'msg' => 'Invalid API-key, IP, or permissions'], 401),
+        ]);
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.synchronization.run'), [
+                'connection_id' => $this->connection->id,
+                'modules' => ['balances'],
+            ])
+            ->assertRedirect(route('admin.synchronization.index'))
+            ->assertSessionHas('error');
+
+        $this->assertDatabaseHas('sync_logs', [
+            'module' => 'balances',
+            'status' => \App\Models\SyncLog::STATUS_FAILED,
+        ]);
+    }
 }

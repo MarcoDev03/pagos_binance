@@ -45,17 +45,24 @@ class AppServiceProvider extends ServiceProvider
                 if (Schema::hasTable('settings')) {
                     $systemName = Setting::getValue('system_name', 'Binance Ops Admin') ?: 'Binance Ops Admin';
                 }
-                if (Schema::hasTable('binance_connections')) {
-                    $headerConnection = BinanceConnection::query()->where('enabled', true)->first()
-                        ?? BinanceConnection::query()->first();
-                }
-                if (Schema::hasTable('sync_logs')) {
-                    $headerLastSync = SyncLog::query()->where('status', SyncLog::STATUS_SUCCESS)->latest('id')->first();
-                    $headerNotifications = SyncLog::query()
-                        ->with('binanceConnection:id,name')
-                        ->latest('id')
-                        ->limit(5)
-                        ->get();
+                $user = auth()->user();
+                if ($user && Schema::hasTable('binance_connections')) {
+                    $headerConnection = BinanceConnection::resolveForUser($user, false);
+                    $connectionIds = BinanceConnection::ownedIdsFor($user);
+
+                    if (Schema::hasTable('sync_logs')) {
+                        $headerLastSync = SyncLog::query()
+                            ->whereIn('binance_connection_id', $connectionIds)
+                            ->where('status', SyncLog::STATUS_SUCCESS)
+                            ->latest('id')
+                            ->first();
+                        $headerNotifications = SyncLog::query()
+                            ->with('binanceConnection:id,name')
+                            ->whereIn('binance_connection_id', $connectionIds)
+                            ->latest('id')
+                            ->limit(5)
+                            ->get();
+                    }
                 }
             } catch (\Throwable) {
                 // Evitar romper vistas durante migraciones iniciales

@@ -48,7 +48,7 @@
                                 </span>
                             </div>
                         </div>
-                        <div class="d-flex align-items-center gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
                             <x-admin.status-badge :status="$connection->connection_status" />
                             @can('binance.test')
                                 <form method="POST" action="{{ route('admin.binance.test', $connection) }}">
@@ -58,10 +58,24 @@
                                     </button>
                                 </form>
                             @endcan
+                            @if ($connection->hasCredentials() || $connection->hasPayMerchantCredentials() || $connection->enabled)
+                                <form method="POST" action="{{ route('admin.binance.disconnect', $connection) }}" onsubmit="return confirm('¿Desconectar tu cuenta Binance y eliminar las credenciales cifradas guardadas?');">
+                                    @csrf
+                                    <button type="submit" class="btn btn-outline-danger btn-sm">
+                                        <i class="bi bi-power me-1"></i> Desconectar cuenta Binance
+                                    </button>
+                                </form>
+                            @endif
                         </div>
                     </div>
 
                     <div class="bn-card-body">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="small text-secondary">
+                                Propietario de la conexión: <strong class="text-white">{{ auth()->user()?->email }}</strong>
+                            </span>
+                            <span class="badge badge-soft-muted font-mono-num">Conexión #{{ $connection->id }}</span>
+                        </div>
                         @if ($connection->last_error)
                             <div class="alert border-0 small mb-4" style="background: rgba(246,70,93,0.12); color: #f6465d;">
                                 <strong>Último error registrado:</strong> {{ $connection->last_error }}

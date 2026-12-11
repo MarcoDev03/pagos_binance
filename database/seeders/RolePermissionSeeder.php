@@ -13,6 +13,7 @@ class RolePermissionSeeder extends Seeder
         $permissions = [
             ['name' => 'dashboard.view', 'description' => 'Ver panel principal y resumen'],
             ['name' => 'pay.view', 'description' => 'Consultar módulo Binance Pay'],
+            ['name' => 'binance.internal.view', 'description' => 'Consultar módulo Binance — Transferencias internas'],
             ['name' => 'p2p.view', 'description' => 'Consultar órdenes P2P / C2C'],
             ['name' => 'spot.view', 'description' => 'Consultar órdenes y operaciones Spot'],
             ['name' => 'wallet.view', 'description' => 'Consultar billetera, depósitos, retiros y transferencias'],
@@ -54,6 +55,7 @@ class RolePermissionSeeder extends Seeder
         $operatorPermissions = Permission::query()->whereIn('name', [
             'dashboard.view',
             'pay.view',
+            'binance.internal.view',
             'p2p.view',
             'spot.view',
             'wallet.view',
@@ -77,6 +79,7 @@ class RolePermissionSeeder extends Seeder
         $auditorPermissions = Permission::query()->whereIn('name', [
             'dashboard.view',
             'pay.view',
+            'binance.internal.view',
             'p2p.view',
             'spot.view',
             'wallet.view',

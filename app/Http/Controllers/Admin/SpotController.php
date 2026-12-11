@@ -23,11 +23,13 @@ class SpotController extends Controller
 
     public function index(Request $request): View
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first() ?? BinanceConnection::query()->first();
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
         $query = Transaction::query()
             ->with(['asset', 'spotOrder', 'binanceConnection'])
-            ->where('module', Transaction::MODULE_SPOT);
+            ->where('module', Transaction::MODULE_SPOT)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         if ($symbol = $request->input('symbol')) {
             $query->whereHas('spotOrder', fn ($q) => $q->where('symbol', strtoupper($symbol)));
@@ -53,9 +55,11 @@ class SpotController extends Controller
 
     public function exportCsv(Request $request): StreamedResponse
     {
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
         $query = Transaction::query()
             ->with(['asset', 'spotOrder'])
-            ->where('module', Transaction::MODULE_SPOT);
+            ->where('module', Transaction::MODULE_SPOT)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         $this->filterService->apply($query, $request);
 

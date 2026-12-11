@@ -59,17 +59,34 @@
             <div class="bn-card h-100">
                 <div class="bn-card-header">
                     <div>
-                        <h2 class="bn-card-title text-warning"><i class="bi bi-qr-code me-2"></i>Configuración de pagos Binance Pay</h2>
-                        <div class="small text-secondary">QR e identificador numérico mostrados a los clientes en Compras</div>
+                        <h2 class="bn-card-title text-warning"><i class="bi bi-qr-code me-2"></i>Configuración Binance Individual</h2>
+                        <div class="small text-secondary">
+                            Binance UID y código QR propios de <strong class="text-white">{{ auth()->user()?->email }}</strong>
+                        </div>
                     </div>
+                    @if ($activeConnection)
+                        <x-admin.status-badge :status="$activeConnection->connection_status" />
+                    @endif
                 </div>
                 <div class="bn-card-body">
+                    <div class="p-2 px-3 rounded border border-secondary mb-3 d-flex justify-content-between align-items-center small" style="background: #12161c;">
+                        <div>
+                            <span class="text-secondary">Tu conexión API:</span>
+                            <span class="text-white fw-semibold ms-1">{{ $activeConnection?->name ?? 'Sin conexión asignada' }}</span>
+                        </div>
+                        @can('binance.configure')
+                            <a href="{{ route('admin.binance.configuration') }}" class="text-warning text-decoration-none">
+                                <i class="bi bi-key me-1"></i> Conexión API
+                            </a>
+                        @endcan
+                    </div>
+
                     <form method="POST" action="{{ route('admin.settings.binance-pay.update') }}" enctype="multipart/form-data" class="row g-3">
                         @csrf
                         @method('PUT')
 
                         <div class="col-12">
-                            <label class="form-label">Identificador numérico de Binance Pay</label>
+                            <label class="form-label">Binance UID (ID de usuario / Pay ID)</label>
                             <input type="text"
                                 name="binance_pay_id"
                                 inputmode="numeric"
@@ -78,12 +95,12 @@
                                 class="form-control font-mono-num"
                                 placeholder="Ej. 1299657204">
                             <div class="form-text text-secondary">
-                                Se usa para mostrar al cliente y validar que el destinatario (`receiverInfo.binanceId`) coincida con tu cuenta receptora. No es tu API Key ni Secret Key.
+                                Identificador personal independiente para tus cobros y configuración. No modifica ni sustituye tu API Key ni Secret Key.
                             </div>
                         </div>
 
                         <div class="col-12">
-                            <label class="form-label">Imagen de código QR Binance Pay (PNG, JPG, WEBP · máx. 2 MB)</label>
+                            <label class="form-label">Imagen de código QR Binance (PNG, JPG, WEBP · máx. 2 MB)</label>
                             <input type="file" name="qr_image" accept="image/png,image/jpeg,image/webp" class="form-control">
                         </div>
 
@@ -91,19 +108,19 @@
                             <div class="col-12">
                                 <div class="p-3 rounded border border-secondary d-flex flex-wrap align-items-center justify-content-between gap-3" style="background: #12161c;">
                                     <div class="d-flex align-items-center gap-3">
-                                        <img src="{{ route('compras.qr-image', ['v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}"
-                                            alt="QR Binance Pay configurado"
+                                        <img src="{{ route('admin.settings.binance-pay.qr', ['v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}"
+                                            alt="QR Binance configurado"
                                             class="rounded border border-secondary bg-white p-1"
                                             style="width: 110px; height: 110px; object-fit: contain;">
                                         <div class="small">
-                                            <div class="fw-semibold text-white">QR actualmente configurado</div>
-                                            <div class="text-secondary">Al subir una nueva imagen se reemplazará automáticamente.</div>
+                                            <div class="fw-semibold text-white">Tu QR actual configurado</div>
+                                            <div class="text-secondary">Al subir una nueva imagen se reemplazará únicamente tu QR.</div>
                                         </div>
                                     </div>
                                     <button type="submit"
                                         form="deleteQrForm"
                                         class="btn btn-outline-danger btn-sm"
-                                        onclick="return confirm('¿Eliminar la imagen QR actual de Binance Pay?');">
+                                        onclick="return confirm('¿Eliminar tu imagen QR actual de Binance?');">
                                         <i class="bi bi-trash me-1"></i> Eliminar QR
                                     </button>
                                 </div>
@@ -111,7 +128,7 @@
                         @else
                             <div class="col-12">
                                 <div class="small text-secondary border border-secondary rounded p-3" style="background: #12161c;">
-                                    <i class="bi bi-image me-1"></i> Aún no se ha subido ninguna imagen de código QR.
+                                    <i class="bi bi-image me-1"></i> Aún no has cargado una imagen de código QR para tu cuenta.
                                 </div>
                             </div>
                         @endif
@@ -123,7 +140,7 @@
 
                         <div class="col-12 text-end">
                             <button type="submit" class="btn btn-binance">
-                                <i class="bi bi-save me-1"></i> Guardar configuración Binance Pay
+                                <i class="bi bi-save me-1"></i> Guardar configuración Binance
                             </button>
                         </div>
                     </form>

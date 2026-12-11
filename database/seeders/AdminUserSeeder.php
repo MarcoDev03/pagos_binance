@@ -26,13 +26,14 @@ class AdminUserSeeder extends Seeder
             );
         }
 
-        User::query()->updateOrCreate(
+        $primaryAdmin = User::query()->updateOrCreate(
             ['email' => $email],
             [
                 'name' => $name,
                 'password' => Hash::make($password),
                 'role_id' => $superAdminRole->id,
                 'is_active' => true,
+                'must_change_password' => false,
             ]
         );
 
@@ -62,6 +63,7 @@ class AdminUserSeeder extends Seeder
         BinanceConnection::query()->firstOrCreate(
             ['name' => 'Conexión Principal Binance'],
             [
+                'user_id' => $primaryAdmin->id,
                 'environment' => config('binance.default_environment', 'production'),
                 'enabled_modules' => ['pay', 'p2p', 'spot', 'wallet'],
                 'enabled' => false,

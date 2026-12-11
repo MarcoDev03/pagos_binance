@@ -174,4 +174,145 @@ class DashboardAnalyticsService
             'counts' => $rows->pluck('ops_count')->map(fn ($v) => (int) $v)->all(),
         ];
     }
+
+    /**
+     * Build commercial KPIs and charts strictly from store orders, products, and verified payments.
+     */
+    public function buildCommercialSummary(Carbon $from, Carbon $to, ?\Illuminate\Support\Collection $connectionIds = null): array
+    {
+        $paidStatuses = [
+            \App\Models\Order::STATUS_VERIFICADO,
+            \App\Models\Order::STATUS_COMPLETADO,
+        ];
+
+        $pendingStatuses = [
+            \App\Models\Order::STATUS_PENDIENTE_PAGO,
+            \App\Models\Order::STATUS_PENDIENTE_VERIFICACION,
+            \App\Models\Order::STATUS_VERIFICANDO,
+            \App\Models\Order::STATUS_PAGO_RECIBIDO,
+        ];
+
+        $salesPeriodRevenue = (string) (\App\Models\Order::query()
+            ->whereIn('status', $paidStatuses)
+            ->whereBetween('created_at', [$from, $to])
+            ->sum('total_usdt') ?? '0');
+
+        $salesAllTimeRevenue = (string) (\App\Models\Order::query()
+            ->whereIn('status', $paidStatuses)
+            ->sum('total_usdt') ?? '0');
+
+        $paidOrdersCount = \App\Models\Order::query()
+            ->whereIn('status', $paidStatuses)
+            ->whereBetween('created_at', [$from, $to])
+            ->count();
+
+        $completedOrdersCount = \App\Models\Order::query()
+            ->where('status', \App\Models\Order::STATUS_COMPLETADO)
+            ->whereBetween('created_at', [$from, $to])
+            ->count();
+
+        $pendingOrdersCount = \App\Models\Order::query()
+            ->whereIn('status', $pendingStatuses)
+            ->count();
+
+        $pendingVerificationCount = \App\Models\Order::query()
+            ->whereIn('status', [
+                \App\Models\Order::STATUS_PENDIENTE_VERIFICACION,
+                \App\Models\Order::STATUS_VERIFICANDO,
+            ])
+            ->count();
+
+        $publishedProductsCount = \App\Models\Product::query()->where('is_active', true)->count();
+        $totalProductsCount = \App\Models\Product::query()->count();
+        $availableProductsCount = \App\Models\Product::query()
+            ->where('is_active', true)
+            ->where('is_available', true)
+            ->count();
+
+        $dailyRows = \App\Models\Order::query()
+            ->selectRaw('DATE(created_at) as day, COUNT(*) as orders_count, COALESCE(SUM(total_usdt), 0) as total_amount')
+            ->whereIn('status', $paidStatuses)
+            ->whereBetween('created_at', [$from, $to])
+            ->groupByRaw('DATE(created_at)')
+            ->orderBy('day')
+            ->get();
+
+        $statusRows = \App\Models\Order::query()
+            ->selectRaw('status, COUNT(*) as total_count')
+            ->groupBy('status')
+            ->orderByDesc('total_count')
+            ->get();
+
+        $payInboundCount = \App\Models\Transaction::query()
+            ->where('module', \App\Models\Transaction::MODULE_PAY)
+            ->where('direction', 'IN')
+            ->when($connectionIds !== null, fn (Builder $q) => $q->whereIn('binance_connection_id', $connectionIds))
+            ->count();
+        $payInboundUsdt = (string) (\App\Models\Transaction::query()
+            ->where('module', \App\Models\Transaction::MODULE_PAY)
+            ->where('direction', 'IN')
+            ->when($connectionIds !== null, fn (Builder $q) => $q->whereIn('binance_connection_id', $connectionIds))
+            ->whereHas('asset', fn (Builder $q) => $q->where('symbol', 'USDT'))
+            ->sum('amount') ?? '0');
+
+        $internalTransfersCount = \App\Models\BinanceInternalTransfer::query()
+            ->when($connectionIds !== null, fn (Builder $q) => $q->whereIn('binance_connection_id', $connectionIds))
+            ->count();
+        $internalTransfersUsdt = (string) (\App\Models\BinanceInternalTransfer::query()
+            ->when($connectionIds !== null, fn (Builder $q) => $q->whereIn('binance_connection_id', $connectionIds))
+            ->where('coin', 'USDT')
+            ->sum('amount') ?? '0');
+
+        return [
+            'kpis' => [
+                'sales_total_usdt' => $salesPeriodRevenue,
+                'sales_all_time_usdt' => $salesAllTimeRevenue,
+                'paid_orders_count' => $paidOrdersCount,
+                'completed_orders_count' => $completedOrdersCount,
+                'pending_orders_count' => $pendingOrdersCount,
+                'pending_verification_count' => $pendingVerificationCount,
+                'published_products_count' => $publishedProductsCount,
+                'total_products_count' => $totalProductsCount,
+                'available_products_count' => $availableProductsCount,
+            ],
+            'payment_methods' => [
+                'binance_pay' => [
+                    'count' => $payInboundCount,
+                    'usdt_total' => $payInboundUsdt,
+                ],
+                'binance_internal' => [
+                    'count' => $internalTransfersCount,
+                    'usdt_total' => $internalTransfersUsdt,
+                ],
+            ],
+            'charts' => [
+                'daily_sales' => [
+                    'labels' => $dailyRows->map(fn ($r) => Carbon::parse($r->day)->format('d/m'))->values()->all(),
+                    'revenues' => $dailyRows->map(fn ($r) => round((float) $r->total_amount, 4))->values()->all(),
+                    'orders' => $dailyRows->map(fn ($r) => (int) $r->orders_count)->values()->all(),
+                ],
+                'order_statuses' => [
+                    'labels' => $statusRows->pluck('status')->values()->all(),
+                    'counts' => $statusRows->pluck('total_count')->map(fn ($v) => (int) $v)->values()->all(),
+                ],
+            ],
+            'latest_orders' => \App\Models\Order::query()
+                ->with(['user', 'items'])
+                ->latest('id')
+                ->limit(8)
+                ->get(),
+            'latest_verified_payments' => \App\Models\Order::query()
+                ->whereIn('status', $paidStatuses)
+                ->with(['user', 'payTransaction.payOrder'])
+                ->latest('verified_at')
+                ->latest('id')
+                ->limit(8)
+                ->get(),
+            'recent_activity' => \App\Models\SystemLog::query()
+                ->with('user')
+                ->latest('created_at')
+                ->limit(8)
+                ->get(),
+        ];
+    }
 }

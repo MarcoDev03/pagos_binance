@@ -17,6 +17,7 @@ class ProductController extends Controller
     public function index(Request $request): View
     {
         $products = Product::query()
+            ->visibleToAdmin($request->user())
             ->when($request->input('search'), fn ($q, $t) => $q->where('name', 'like', "%{$t}%"))
             ->when($request->filled('status'), fn ($q) => $q->where('is_active', $request->input('status') === '1'))
             ->latest('id')
@@ -39,12 +40,15 @@ class ProductController extends Controller
         $slug = $baseSlug.'-'.Str::lower(Str::random(5));
 
         $product = Product::query()->create([
+            'user_id' => $request->user()->id,
             'name' => $data['name'],
             'slug' => $slug,
             'description' => $data['description'] ?? null,
             'price_usdt' => number_format((float) $data['price_usdt'], 8, '.', ''),
+            'currency' => strtoupper($data['currency'] ?? 'USDT'),
             'image_path' => $imagePath,
             'is_active' => $request->boolean('is_active', true),
+            'is_available' => $request->boolean('is_available', true),
         ]);
 
         SystemLog::record('create_product', 'products', "Producto creado: {$product->name} ({$product->price_usdt} USDT).", $request);
@@ -54,13 +58,21 @@ class ProductController extends Controller
 
     public function update(SaveProductRequest $request, Product $product): RedirectResponse
     {
+        if (! $product->isOwnedByAdmin($request->user())) {
+            abort(403, 'No tienes permiso para modificar un producto de otro administrador.');
+        }
+
         $data = $request->validated();
 
         $payload = [
             'name' => $data['name'],
             'description' => $data['description'] ?? null,
             'price_usdt' => number_format((float) $data['price_usdt'], 8, '.', ''),
+            'currency' => strtoupper($data['currency'] ?? ($product->currency ?: 'USDT')),
             'is_active' => $request->boolean('is_active'),
+            'is_available' => ($request->boolean('has_availability_toggle') || $request->has('is_available'))
+                ? $request->boolean('is_available')
+                : ($product->is_available ?? true),
         ];
 
         if ($request->hasFile('image')) {
@@ -79,6 +91,10 @@ class ProductController extends Controller
 
     public function toggleStatus(Request $request, Product $product): RedirectResponse
     {
+        if (! $product->isOwnedByAdmin($request->user())) {
+            abort(403, 'No tienes permiso para modificar un producto de otro administrador.');
+        }
+
         $product->update(['is_active' => ! $product->is_active]);
 
         $state = $product->is_active ? 'activado' : 'desactivado';
@@ -89,6 +105,10 @@ class ProductController extends Controller
 
     public function destroy(Request $request, Product $product): RedirectResponse
     {
+        if (! $product->isOwnedByAdmin($request->user())) {
+            abort(403, 'No tienes permiso para eliminar un producto de otro administrador.');
+        }
+
         $name = $product->name;
         if ($product->image_path && Storage::disk('public')->exists($product->image_path)) {
             Storage::disk('public')->delete($product->image_path);

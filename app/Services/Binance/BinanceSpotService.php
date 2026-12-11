@@ -18,7 +18,9 @@ class BinanceSpotService
     ) {}
 
     /**
-     * Sincroniza balances actuales mediante GET /api/v3/account.
+     * Sincroniza balances actuales de la cuenta Spot mediante GET /api/v3/account
+     * (calculando total = free + locked con precisión exacta de 8 decimales) y registra
+     * el desglose informativo por billeteras vía GET /sapi/v1/asset/wallet/balance.
      */
     public function syncBalances(BinanceConnection $connection): array
     {
@@ -28,20 +30,29 @@ class BinanceSpotService
         $stats = ['found' => 0, 'inserted' => 0, 'updated' => 0, 'skipped' => 0];
 
         foreach ($balances as $entry) {
-            $free = (float) ($entry['free'] ?? 0);
-            $locked = (float) ($entry['locked'] ?? 0);
-            $total = $free + $locked;
-
-            if ($total <= 0) {
+            if (! is_array($entry)) {
                 continue;
             }
 
-            $stats['found']++;
-            $symbol = strtoupper((string) ($entry['asset'] ?? ''));
+            $symbol = strtoupper(trim((string) ($entry['asset'] ?? '')));
             if ($symbol === '') {
                 $stats['skipped']++;
                 continue;
             }
+
+            $rawFree = is_numeric($entry['free'] ?? null) ? (string) $entry['free'] : '0';
+            $rawLocked = is_numeric($entry['locked'] ?? null) ? (string) $entry['locked'] : '0';
+
+            $free = bcadd($rawFree, '0', 8);
+            $locked = bcadd($rawLocked, '0', 8);
+            $total = bcadd($free, $locked, 8);
+
+            // Registrar todos los activos con saldo > 0 y siempre mantener actualizado USDT aunque sea 0
+            if (bccomp($total, '0', 8) <= 0 && $symbol !== 'USDT') {
+                continue;
+            }
+
+            $stats['found']++;
 
             $asset = Asset::query()->firstOrCreate(
                 ['symbol' => $symbol],
@@ -51,16 +62,58 @@ class BinanceSpotService
             AccountBalance::query()->create([
                 'binance_connection_id' => $connection->id,
                 'asset_id' => $asset->id,
-                'free_balance' => number_format($free, 8, '.', ''),
-                'locked_balance' => number_format($locked, 8, '.', ''),
-                'total_balance' => number_format($total, 8, '.', ''),
+                'free_balance' => $free,
+                'locked_balance' => $locked,
+                'total_balance' => $total,
                 'snapshot_at' => $snapshotAt,
             ]);
 
             $stats['inserted']++;
         }
 
+        // Consultar desglose oficial entre Spot / Funding / Earn / Margin / Futures cuando esté disponible en Production
+        $walletBreakdown = $this->fetchWalletBalancesBreakdown($connection);
+        if ($walletBreakdown !== null) {
+            Setting::setValue(
+                "wallet_breakdown_{$connection->id}",
+                json_encode($walletBreakdown, JSON_UNESCAPED_UNICODE),
+                'Último desglose por billeteras de Binance (/sapi/v1/asset/wallet/balance)'
+            );
+        }
+
         return $stats;
+    }
+
+    /**
+     * Consulta opcional de solo lectura sobre distribución por billeteras (Spot, Funding, Margin, Earn, Futures).
+     *
+     * @return array<int, array<string, mixed>>|null
+     */
+    public function fetchWalletBalancesBreakdown(BinanceConnection $connection): ?array
+    {
+        if ($this->api->isTestnet($connection) || ! $connection->hasCredentials()) {
+            return null;
+        }
+
+        try {
+            $rows = $this->api->signedGet($connection, '/sapi/v1/asset/wallet/balance', [
+                'quoteAsset' => 'USDT',
+            ]);
+
+            if (! is_array($rows) || array_is_list($rows) === false) {
+                return null;
+            }
+
+            return array_values(array_map(static function (array $row): array {
+                return [
+                    'walletName' => (string) ($row['walletName'] ?? 'Unknown'),
+                    'balance' => is_numeric($row['balance'] ?? null) ? (string) $row['balance'] : '0',
+                    'activate' => (bool) ($row['activate'] ?? false),
+                ];
+            }, array_filter($rows, 'is_array')));
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /**

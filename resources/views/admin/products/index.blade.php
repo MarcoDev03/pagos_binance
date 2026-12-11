@@ -40,7 +40,9 @@
                 <th>Imagen</th>
                 <th>Nombre</th>
                 <th>Descripción</th>
-                <th class="text-end">Precio (USDT)</th>
+                <th class="text-end">Precio</th>
+                <th>Moneda</th>
+                <th>Disponibilidad</th>
                 <th>Estado</th>
                 <th class="text-end">Acciones</th>
             </tr>
@@ -55,8 +57,10 @@
                     @endif
                 </td>
                 <td class="fw-semibold text-white">{{ $product->name }}</td>
-                <td class="small text-secondary" style="max-width: 300px;">{{ \Illuminate\Support\Str::limit($product->description, 90) ?: '—' }}</td>
-                <td class="text-end font-mono-num text-warning fw-semibold">{{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }} USDT</td>
+                <td class="small text-secondary" style="max-width: 280px;">{{ \Illuminate\Support\Str::limit($product->description, 90) ?: '—' }}</td>
+                <td class="text-end font-mono-num text-warning fw-semibold">{{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }}</td>
+                <td><span class="badge badge-soft-muted font-mono-num">{{ $product->currency ?: 'USDT' }}</span></td>
+                <td><x-admin.status-badge :status="($product->is_available ?? true) ? 'DISPONIBLE' : 'AGOTADO'" /></td>
                 <td><x-admin.status-badge :status="$product->is_active ? 'ACTIVO' : 'INACTIVO'" /></td>
                 <td class="text-end text-nowrap">
                     <form method="POST" action="{{ route('admin.products.toggle', $product) }}" class="d-inline">
@@ -87,17 +91,32 @@
                         <label class="form-label">Descripción</label>
                         <textarea name="description" rows="3" class="form-control">{{ $product->description }}</textarea>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label">Precio (USDT)</label>
-                        <input type="number" step="0.00000001" min="0.00000001" name="price_usdt" value="{{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }}" class="form-control font-mono-num" required>
+                    <div class="row g-2 mb-3">
+                        <div class="col-8">
+                            <label class="form-label">Precio</label>
+                            <input type="number" step="0.00000001" min="0.00000001" name="price_usdt" value="{{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }}" class="form-control font-mono-num" required>
+                        </div>
+                        <div class="col-4">
+                            <label class="form-label">Moneda</label>
+                            <select name="currency" class="form-select">
+                                @foreach (['USDT', 'USDC', 'BUSD'] as $curr)
+                                    <option value="{{ $curr }}" {{ ($product->currency ?: 'USDT') === $curr ? 'selected' : '' }}>{{ $curr }}</option>
+                                @endforeach
+                            </select>
+                        </div>
                     </div>
                     <div class="mb-3">
                         <label class="form-label">Nueva imagen (opcional)</label>
                         <input type="file" name="image" accept="image/png,image/jpeg,image/webp" class="form-control">
                     </div>
-                    <div class="form-check form-switch mb-3">
+                    <div class="form-check form-switch mb-2">
                         <input class="form-check-input" type="checkbox" name="is_active" value="1" id="prodActive{{ $product->id }}" {{ $product->is_active ? 'checked' : '' }}>
-                        <label class="form-check-label" for="prodActive{{ $product->id }}">Producto activo en tienda</label>
+                        <label class="form-check-label" for="prodActive{{ $product->id }}">Publicado en tienda</label>
+                    </div>
+                    <div class="form-check form-switch mb-3">
+                        <input type="hidden" name="has_availability_toggle" value="1">
+                        <input class="form-check-input" type="checkbox" name="is_available" value="1" id="prodAvail{{ $product->id }}" {{ ($product->is_available ?? true) ? 'checked' : '' }}>
+                        <label class="form-check-label" for="prodAvail{{ $product->id }}">Disponible para compra</label>
                     </div>
                     <div class="text-end">
                         <button type="submit" class="btn btn-binance">Guardar cambios</button>
@@ -105,7 +124,7 @@
                 </form>
             </x-admin.modal>
         @empty
-            <x-admin.empty-state colspan="6" title="Sin productos registrados" message="Crea el primer producto para habilitar el módulo Compras." />
+            <x-admin.empty-state colspan="8" title="Sin productos registrados" message="Crea el primer producto para habilitar el módulo Compras." />
         @endforelse
         <x-slot:footer>
             <x-admin.pagination :paginator="$products" />
@@ -123,17 +142,31 @@
                 <label class="form-label">Descripción</label>
                 <textarea name="description" rows="3" class="form-control"></textarea>
             </div>
-            <div class="mb-3">
-                <label class="form-label">Precio (USDT)</label>
-                <input type="number" step="0.00000001" min="0.00000001" name="price_usdt" value="1" class="form-control font-mono-num" required>
+            <div class="row g-2 mb-3">
+                <div class="col-8">
+                    <label class="form-label">Precio</label>
+                    <input type="number" step="0.00000001" min="0.00000001" name="price_usdt" value="1" class="form-control font-mono-num" required>
+                </div>
+                <div class="col-4">
+                    <label class="form-label">Moneda</label>
+                    <select name="currency" class="form-select">
+                        <option value="USDT" selected>USDT</option>
+                        <option value="USDC">USDC</option>
+                        <option value="BUSD">BUSD</option>
+                    </select>
+                </div>
             </div>
             <div class="mb-3">
                 <label class="form-label">Imagen del producto (PNG, JPG, WEBP)</label>
                 <input type="file" name="image" accept="image/png,image/jpeg,image/webp" class="form-control">
             </div>
-            <div class="form-check form-switch mb-3">
+            <div class="form-check form-switch mb-2">
                 <input class="form-check-input" type="checkbox" name="is_active" value="1" id="prodCreateActive" checked>
-                <label class="form-check-label" for="prodCreateActive">Activo en tienda</label>
+                <label class="form-check-label" for="prodCreateActive">Publicado en tienda</label>
+            </div>
+            <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" name="is_available" value="1" id="prodCreateAvail" checked>
+                <label class="form-check-label" for="prodCreateAvail">Disponible para compra</label>
             </div>
             <div class="text-end">
                 <button type="submit" class="btn btn-binance">Crear producto</button>

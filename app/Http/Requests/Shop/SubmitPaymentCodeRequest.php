@@ -13,17 +13,29 @@ class SubmitPaymentCodeRequest extends FormRequest
 
     public function rules(): array
     {
+        $maxKb = (int) config('ocr.max_image_kb', 8192);
+
         return [
-            'transaction_code' => ['required', 'string', 'min:4', 'max:128', 'regex:/^[A-Za-z0-9_\-]+$/'],
+            'receipt_image' => [
+                'required',
+                'file',
+                'image',
+                'mimes:jpg,jpeg,png',
+                'mimetypes:image/jpeg,image/png',
+                "max:{$maxKb}",
+            ],
         ];
     }
 
     public function messages(): array
     {
         return [
-            'transaction_code.required' => 'Ingresa el código de transacción (Order ID o transactionId) de Binance Pay.',
-            'transaction_code.min' => 'El código de transacción debe tener al menos 4 caracteres.',
-            'transaction_code.regex' => 'El código de transacción contiene caracteres no válidos.',
+            'receipt_image.required' => 'Selecciona una captura de pantalla del comprobante de Binance antes de continuar.',
+            'receipt_image.file' => 'El comprobante enviado no es un archivo válido.',
+            'receipt_image.image' => 'El archivo seleccionado no corresponde a una imagen válida.',
+            'receipt_image.mimes' => 'Formato no admitido. Sube únicamente una imagen JPG, JPEG o PNG.',
+            'receipt_image.mimetypes' => 'El contenido del archivo no corresponde a una imagen JPG o PNG válida.',
+            'receipt_image.max' => 'La captura supera el tamaño máximo permitido.',
         ];
     }
 }

@@ -13,12 +13,17 @@ class Order extends Model
     public const STATUS_PENDIENTE_PAGO = 'PENDIENTE DE PAGO';
     public const STATUS_PENDIENTE_VERIFICACION = 'PENDIENTE DE VERIFICACIÓN';
     public const STATUS_VERIFICANDO = 'VERIFICANDO';
+    public const STATUS_PAGO_RECIBIDO = 'PAGO RECIBIDO';
     public const STATUS_VERIFICADO = 'VERIFICADO';
+    public const STATUS_COMPLETADO = 'COMPLETADO';
     public const STATUS_RECHAZADO = 'RECHAZADO';
+    public const STATUS_CANCELADO = 'CANCELADO';
 
     protected $fillable = [
         'order_number',
         'user_id',
+        'seller_id',
+        'binance_connection_id',
         'total_usdt',
         'currency',
         'status',
@@ -33,6 +38,8 @@ class Order extends Model
     protected function casts(): array
     {
         return [
+            'seller_id' => 'integer',
+            'binance_connection_id' => 'integer',
             'total_usdt' => 'decimal:8',
             'paid_at' => 'datetime',
             'verified_at' => 'datetime',
@@ -43,6 +50,16 @@ class Order extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function seller(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'seller_id');
+    }
+
+    public function binanceConnection(): BelongsTo
+    {
+        return $this->belongsTo(BinanceConnection::class, 'binance_connection_id');
     }
 
     public function items(): HasMany
@@ -67,16 +84,103 @@ class Order extends Model
 
     public function isPaid(): bool
     {
-        return $this->status === self::STATUS_VERIFICADO;
+        return in_array($this->status, [self::STATUS_VERIFICADO, self::STATUS_COMPLETADO], true);
     }
 
     public function canSubmitVerification(): bool
     {
-        return in_array($this->status, [self::STATUS_PENDIENTE_PAGO, self::STATUS_PENDIENTE_VERIFICACION, self::STATUS_RECHAZADO], true);
+        return in_array($this->status, [
+            self::STATUS_PENDIENTE_PAGO,
+            self::STATUS_PENDIENTE_VERIFICACION,
+            self::STATUS_PAGO_RECIBIDO,
+            self::STATUS_RECHAZADO,
+        ], true);
+    }
+
+    public function paymentStatusLabel(): string
+    {
+        return match ($this->status) {
+            self::STATUS_VERIFICADO, self::STATUS_COMPLETADO => 'Pago verificado',
+            self::STATUS_PAGO_RECIBIDO => 'Pago recibido',
+            self::STATUS_VERIFICANDO => 'Verificando pago',
+            self::STATUS_PENDIENTE_VERIFICACION => 'Pendiente de verificación',
+            self::STATUS_RECHAZADO => 'No verificado',
+            self::STATUS_CANCELADO => 'Cancelado',
+            default => 'Pendiente de pago',
+        };
     }
 
     public function scopeForUser(Builder $query, int $userId): Builder
     {
         return $query->where('user_id', $userId);
+    }
+
+    public function scopeVisibleToAdmin(Builder $query, ?User $user): Builder
+    {
+        if (! $user) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        $ownedConnIds = BinanceConnection::ownedIdsFor($user);
+
+        return $query->where(function (Builder $q) use ($user, $ownedConnIds): void {
+            $q->where('seller_id', $user->id);
+
+            if ($ownedConnIds->isNotEmpty()) {
+                $q->orWhere(function (Builder $sub) use ($ownedConnIds): void {
+                    $sub->whereNull('seller_id')
+                        ->whereIn('binance_connection_id', $ownedConnIds);
+                });
+            }
+
+            // Compatibilidad con pedidos heredados/pruebas sin vendedor ni conexión asignada
+            $q->orWhere(function (Builder $legacy): void {
+                $legacy->whereNull('seller_id')
+                    ->whereNull('binance_connection_id');
+            });
+        });
+    }
+
+    public function isVisibleToAdmin(?User $user): bool
+    {
+        if (! $user) {
+            return false;
+        }
+
+        if ($this->seller_id !== null) {
+            return (int) $this->seller_id === (int) $user->id;
+        }
+
+        if ($this->binance_connection_id !== null) {
+            return BinanceConnection::ownedIdsFor($user)->contains((int) $this->binance_connection_id);
+        }
+
+        return $user->hasPermission('orders.manage');
+    }
+
+    /**
+     * Resuelve el ID del administrador vendedor desde el pedido o sus productos sin depender de input cliente.
+     */
+    public function resolveSellerId(): ?int
+    {
+        if ($this->seller_id !== null) {
+            return (int) $this->seller_id;
+        }
+
+        if ($this->binance_connection_id !== null) {
+            $connUser = BinanceConnection::query()->whereKey($this->binance_connection_id)->value('user_id');
+            if ($connUser) {
+                return (int) $connUser;
+            }
+        }
+
+        $this->loadMissing('items.product');
+        foreach ($this->items as $item) {
+            if ($item->product && $item->product->user_id !== null) {
+                return (int) $item->product->user_id;
+            }
+        }
+
+        return null;
     }
 }

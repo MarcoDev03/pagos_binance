@@ -91,6 +91,7 @@ CREATE TABLE `users` (
   `password` VARCHAR(255) NOT NULL,
   `role_id` BIGINT UNSIGNED NULL DEFAULT NULL,
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `must_change_password` TINYINT(1) NOT NULL DEFAULT 0,
   `last_login_at` TIMESTAMP NULL DEFAULT NULL,
   `remember_token` VARCHAR(100) NULL DEFAULT NULL,
   `created_at` TIMESTAMP NULL DEFAULT NULL,
@@ -132,6 +133,7 @@ CREATE TABLE `sessions` (
 DROP TABLE IF EXISTS `binance_connections`;
 CREATE TABLE `binance_connections` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT UNSIGNED NULL DEFAULT NULL,
   `name` VARCHAR(100) NOT NULL,
   `api_key` TEXT NULL DEFAULT NULL,
   `api_secret_encrypted` TEXT NULL DEFAULT NULL,
@@ -146,7 +148,10 @@ CREATE TABLE `binance_connections` (
   `created_at` TIMESTAMP NULL DEFAULT NULL,
   `updated_at` TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
-  KEY `binance_connections_enabled_env_idx` (`enabled`, `environment`)
+  KEY `binance_connections_user_id_idx` (`user_id`),
+  KEY `binance_connections_enabled_env_idx` (`enabled`, `environment`),
+  CONSTRAINT `binance_connections_user_id_foreign`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -490,8 +495,10 @@ CREATE TABLE `products` (
   `slug` VARCHAR(160) NOT NULL,
   `description` TEXT NULL DEFAULT NULL,
   `price_usdt` DECIMAL(24,8) NOT NULL DEFAULT 1.00000000,
+  `currency` VARCHAR(16) NOT NULL DEFAULT 'USDT',
   `image_path` VARCHAR(255) NULL DEFAULT NULL,
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `is_available` TINYINT(1) NOT NULL DEFAULT 1,
   `created_at` TIMESTAMP NULL DEFAULT NULL,
   `updated_at` TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
@@ -502,6 +509,7 @@ CREATE TABLE `products` (
 DROP TABLE IF EXISTS `payment_settings`;
 CREATE TABLE `payment_settings` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT UNSIGNED NULL DEFAULT NULL,
   `binance_pay_id` VARCHAR(64) NULL DEFAULT NULL,
   `qr_image_path` VARCHAR(255) NULL DEFAULT NULL,
   `instructions` TEXT NULL DEFAULT NULL,
@@ -510,7 +518,10 @@ CREATE TABLE `payment_settings` (
   `created_at` TIMESTAMP NULL DEFAULT NULL,
   `updated_at` TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `payment_settings_user_id_unique` (`user_id`),
   KEY `payment_settings_updated_by_foreign` (`updated_by`),
+  CONSTRAINT `payment_settings_user_id_foreign`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
   CONSTRAINT `payment_settings_updated_by_foreign`
     FOREIGN KEY (`updated_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -605,6 +616,46 @@ CREATE TABLE `payment_verification_requests` (
     FOREIGN KEY (`matched_transaction_id`) REFERENCES `transactions` (`id`) ON DELETE SET NULL,
   CONSTRAINT `pvr_matched_pay_order_id_foreign`
     FOREIGN KEY (`matched_pay_order_id`) REFERENCES `pay_orders` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `binance_internal_transfers`;
+CREATE TABLE `binance_internal_transfers` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binance_connection_id` BIGINT UNSIGNED NOT NULL,
+  `binance_deposit_id` VARCHAR(128) NOT NULL,
+  `tx_id` VARCHAR(255) NULL DEFAULT NULL,
+  `verifiable_reference` VARCHAR(128) NULL DEFAULT NULL,
+  `transfer_type` TINYINT UNSIGNED NULL DEFAULT NULL,
+  `is_internal` TINYINT(1) NOT NULL DEFAULT 1,
+  `coin` VARCHAR(24) NOT NULL,
+  `amount` DECIMAL(24,8) NOT NULL,
+  `network` VARCHAR(48) NULL DEFAULT NULL,
+  `address` VARCHAR(255) NULL DEFAULT NULL,
+  `address_tag` VARCHAR(128) NULL DEFAULT NULL,
+  `source_address` VARCHAR(255) NULL DEFAULT NULL,
+  `wallet_type` TINYINT UNSIGNED NULL DEFAULT NULL,
+  `status_code` SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  `status_label` VARCHAR(48) NOT NULL DEFAULT 'PENDING',
+  `confirm_times` VARCHAR(32) NULL DEFAULT NULL,
+  `transferred_at` TIMESTAMP NULL DEFAULT NULL,
+  `completed_at` TIMESTAMP NULL DEFAULT NULL,
+  `used_for_order_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `used_at` TIMESTAMP NULL DEFAULT NULL,
+  `raw_data` JSON NULL DEFAULT NULL,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `bit_conn_dep_id_unique` (`binance_connection_id`, `binance_deposit_id`),
+  KEY `bit_coin_idx` (`coin`),
+  KEY `bit_status_idx` (`status_label`),
+  KEY `bit_transferred_at_idx` (`transferred_at`),
+  KEY `bit_verifiable_ref_idx` (`verifiable_reference`),
+  KEY `bit_tx_id_idx` (`tx_id`),
+  KEY `bit_used_for_order_id_foreign` (`used_for_order_id`),
+  CONSTRAINT `bit_binance_connection_id_foreign`
+    FOREIGN KEY (`binance_connection_id`) REFERENCES `binance_connections` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `bit_used_for_order_id_foreign`
+    FOREIGN KEY (`used_for_order_id`) REFERENCES `orders` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

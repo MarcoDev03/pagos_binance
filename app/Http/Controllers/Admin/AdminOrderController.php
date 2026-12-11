@@ -14,7 +14,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AdminOrderController extends Controller
 {
@@ -25,7 +27,10 @@ class AdminOrderController extends Controller
 
     public function index(Request $request): View
     {
+        $user = $request->user();
+
         $orders = Order::query()
+            ->visibleToAdmin($user)
             ->with(['user', 'items', 'payTransaction.payOrder', 'latestVerificationRequest'])
             ->when($request->input('search'), function ($q, $term) {
                 $q->where(fn ($sub) => $sub
@@ -44,13 +49,16 @@ class AdminOrderController extends Controller
             ->paginate(20)
             ->withQueryString();
 
+        $baseCountQuery = fn () => Order::query()->visibleToAdmin($user);
         $counts = [
-            'total' => Order::query()->count(),
-            'pending_payment' => Order::query()->where('status', Order::STATUS_PENDIENTE_PAGO)->count(),
-            'pending_verification' => Order::query()->where('status', Order::STATUS_PENDIENTE_VERIFICACION)->count(),
-            'verifying' => Order::query()->where('status', Order::STATUS_VERIFICANDO)->count(),
-            'paid' => Order::query()->where('status', Order::STATUS_VERIFICADO)->count(),
-            'rejected' => Order::query()->where('status', Order::STATUS_RECHAZADO)->count(),
+            'total' => $baseCountQuery()->count(),
+            'pending_payment' => $baseCountQuery()->where('status', Order::STATUS_PENDIENTE_PAGO)->count(),
+            'pending_verification' => $baseCountQuery()->where('status', Order::STATUS_PENDIENTE_VERIFICACION)->count(),
+            'verifying' => $baseCountQuery()->where('status', Order::STATUS_VERIFICANDO)->count(),
+            'paid' => $baseCountQuery()->whereIn('status', [Order::STATUS_VERIFICADO, Order::STATUS_COMPLETADO])->count(),
+            'completed' => $baseCountQuery()->where('status', Order::STATUS_COMPLETADO)->count(),
+            'rejected' => $baseCountQuery()->where('status', Order::STATUS_RECHAZADO)->count(),
+            'cancelled' => $baseCountQuery()->where('status', Order::STATUS_CANCELADO)->count(),
         ];
 
         return view('admin.orders.index', [
@@ -59,17 +67,45 @@ class AdminOrderController extends Controller
         ]);
     }
 
-    public function show(Order $order): View
+    public function show(Request $request, Order $order): View
     {
-        $order->load(['user', 'items.product', 'payTransaction.payOrder', 'verificationRequests.matchedTransaction']);
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para ver un pedido perteneciente a otro vendedor.');
+        }
+
+        $order->load(['user', 'seller', 'items.product', 'payTransaction.payOrder', 'verificationRequests.matchedTransaction']);
 
         return view('admin.orders.show', [
             'order' => $order,
         ]);
     }
 
+    public function receiptImage(Request $request, Order $order, PaymentVerificationRequest $verificationRequest): StreamedResponse
+    {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para acceder al comprobante de otro vendedor.');
+        }
+
+        if ((int) $verificationRequest->order_id !== (int) $order->id) {
+            abort(404);
+        }
+
+        if (! $verificationRequest->hasReceiptImage() || ! Storage::disk('local')->exists($verificationRequest->receipt_image_path)) {
+            abort(404);
+        }
+
+        return Storage::disk('local')->response($verificationRequest->receipt_image_path, null, [
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function retryVerification(Request $request, Order $order): RedirectResponse
     {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para verificar un pedido de otro vendedor.');
+        }
+
         if ($order->isPaid()) {
             return redirect()->route('admin.orders.show', $order)->with('info', 'Este pedido ya está marcado como VERIFICADO.');
         }
@@ -81,11 +117,17 @@ class AdminOrderController extends Controller
             ->first();
 
         if (! $pending && ! empty($order->submitted_transaction_code)) {
+            $latestWithReceipt = $order->verificationRequests()->first();
             $attemptNumber = PaymentVerificationRequest::query()->where('order_id', $order->id)->count() + 1;
             $pending = PaymentVerificationRequest::query()->create([
                 'order_id' => $order->id,
                 'user_id' => $order->user_id,
                 'submitted_code' => $order->submitted_transaction_code,
+                'receipt_image_path' => $latestWithReceipt?->receipt_image_path,
+                'receipt_original_name' => $latestWithReceipt?->receipt_original_name,
+                'ocr_raw_text' => $latestWithReceipt?->ocr_raw_text,
+                'ocr_extracted_data' => $latestWithReceipt?->ocr_extracted_data,
+                'ocr_order_id' => $latestWithReceipt?->ocr_order_id ?: $order->submitted_transaction_code,
                 'attempt_number' => $attemptNumber,
                 'status' => PaymentVerificationRequest::STATUS_PENDIENTE,
             ]);
@@ -94,19 +136,14 @@ class AdminOrderController extends Controller
         if (! $pending) {
             return redirect()
                 ->route('admin.orders.show', $order)
-                ->with('info', 'No hay código de transacción registrado para verificar en este pedido.');
+                ->with('info', 'No hay código o comprobante OCR registrado para verificar en este pedido.');
         }
 
-        $connection = BinanceConnection::query()
-            ->where('enabled', true)
-            ->orderBy('id')
-            ->get()
-            ->first(fn (BinanceConnection $c) => $c->hasModuleEnabled('pay'));
-
-        if (! $connection) {
+        $connection = BinanceConnection::resolveForUser($request->user(), false);
+        if (! $connection || ! $connection->enabled || ! $connection->hasModuleEnabled('pay')) {
             return redirect()
                 ->route('admin.orders.show', $order)
-                ->with('error', 'No hay una conexión activa de Binance Pay para validar el pedido en vivo.');
+                ->with('error', 'No hay una conexión activa de Binance Pay configurada en tu cuenta para validar el pedido en vivo.');
         }
 
         $syncStart = $order->created_at
@@ -126,10 +163,15 @@ class AdminOrderController extends Controller
 
         $freshPending = $pending->fresh();
         $result = ($freshPending && $freshPending->status === PaymentVerificationRequest::STATUS_PENDIENTE)
-            ? $this->verificationService->verifyRequestById($freshPending->id, $syncLog->liveExternalIds)
+            ? $this->verificationService->verifyRequestById(
+                $freshPending->id,
+                $syncLog->liveExternalIds,
+                $connection->id,
+                'GET /sapi/v1/pay/transactions'
+            )
             : [
                 'verified' => $order->fresh()->isPaid(),
-                'message' => $freshPending?->failure_reason ?: ($order->fresh()->isPaid() ? '¡Pago exitoso y verificado!' : 'No coincidente o sin pagos nuevos.'),
+                'message' => $freshPending?->failure_reason ?: ($order->fresh()->isPaid() ? 'Pago verificado correctamente' : 'No coincidente o sin pagos nuevos.'),
             ];
 
         SystemLog::record(
@@ -146,6 +188,10 @@ class AdminOrderController extends Controller
 
     public function reject(Request $request, Order $order): RedirectResponse
     {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para operar sobre pedidos de otro vendedor.');
+        }
+
         if ($order->isPaid()) {
             return redirect()->route('admin.orders.show', $order)->with('error', 'No se puede rechazar un pedido ya VERIFICADO.');
         }
@@ -177,11 +223,80 @@ class AdminOrderController extends Controller
         return redirect()->route('admin.orders.show', $order)->with('info', "Pedido {$order->order_number} marcado como RECHAZADO.");
     }
 
+    public function complete(Request $request, Order $order): RedirectResponse
+    {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para operar sobre pedidos de otro vendedor.');
+        }
+
+        if ($order->status !== Order::STATUS_VERIFICADO) {
+            return redirect()
+                ->route('admin.orders.show', $order)
+                ->with('error', 'Solo se pueden marcar como COMPLETADO los pedidos cuyo pago haya sido VERIFICADO.');
+        }
+
+        $order->update([
+            'status' => Order::STATUS_COMPLETADO,
+        ]);
+
+        SystemLog::record('complete_order', 'orders', "Pedido {$order->order_number} marcado como COMPLETADO.", $request);
+
+        return redirect()
+            ->route('admin.orders.show', $order)
+            ->with('success', "Pedido {$order->order_number} marcado como COMPLETADO.");
+    }
+
+    public function cancel(Request $request, Order $order): RedirectResponse
+    {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para operar sobre pedidos de otro vendedor.');
+        }
+
+        if ($order->isPaid()) {
+            return redirect()
+                ->route('admin.orders.show', $order)
+                ->with('error', 'No se puede cancelar un pedido con pago verificado o completado.');
+        }
+
+        if ($order->status === Order::STATUS_CANCELADO) {
+            return redirect()
+                ->route('admin.orders.show', $order)
+                ->with('info', "El pedido {$order->order_number} ya se encuentra CANCELADO.");
+        }
+
+        $reason = trim((string) $request->input('reason', 'Cancelado manualmente por el administrador.'));
+
+        DB::transaction(function () use ($order, $reason): void {
+            $order->update([
+                'status' => Order::STATUS_CANCELADO,
+                'verification_notes' => $reason !== '' ? $reason : 'Cancelado manualmente por el administrador.',
+            ]);
+
+            PaymentVerificationRequest::query()
+                ->where('order_id', $order->id)
+                ->where('status', PaymentVerificationRequest::STATUS_PENDIENTE)
+                ->update([
+                    'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
+                    'failure_reason' => 'Pedido cancelado por el administrador.',
+                    'checked_at' => now(),
+                ]);
+        });
+
+        SystemLog::record('cancel_order', 'orders', "Pedido {$order->order_number} cancelado.", $request);
+
+        return redirect()
+            ->route('admin.orders.show', $order)
+            ->with('info', "Pedido {$order->order_number} marcado como CANCELADO.");
+    }
+
     public function notifications(Request $request): JsonResponse
     {
         $isOrdersView = $request->boolean('is_orders_view');
 
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+
         $lastSuccessSync = SyncLog::query()
+            ->whereIn('binance_connection_id', $connectionIds)
             ->where('status', SyncLog::STATUS_SUCCESS)
             ->latest('id')
             ->first();
@@ -192,6 +307,7 @@ class AdminOrderController extends Controller
 
         $toastQuery = PaymentVerificationRequest::query()
             ->with(['order', 'user'])
+            ->whereHas('order', fn ($oq) => $oq->visibleToAdmin($request->user()))
             ->whereNull('admin_toast_seen_at')
             ->where('created_at', '>=', now()->subHours(2))
             ->orderBy('id');
@@ -279,6 +395,7 @@ class AdminOrderController extends Controller
         if ($isOrdersView) {
             $modals = PaymentVerificationRequest::query()
                 ->with(['order', 'user'])
+                ->whereHas('order', fn ($oq) => $oq->visibleToAdmin($request->user())->where('admin_result_modal_shown', false))
                 ->where('attempt_number', 1)
                 ->whereIn('verification_outcome', [
                     PaymentVerificationRequest::OUTCOME_VERIFIED,
@@ -286,7 +403,6 @@ class AdminOrderController extends Controller
                 ])
                 ->whereNull('admin_modal_seen_at')
                 ->where('created_at', '>=', now()->subHour())
-                ->whereHas('order', fn ($q) => $q->where('admin_result_modal_shown', false))
                 ->orderBy('id')
                 ->limit(1)
                 ->get()
@@ -332,10 +448,19 @@ class AdminOrderController extends Controller
         $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
         $now = now();
 
-        DB::transaction(function () use ($validated, $ids, $now): void {
+        DB::transaction(function () use ($request, $validated, $ids, $now): void {
+            $authorizedReqIds = PaymentVerificationRequest::query()
+                ->whereIn('id', $ids)
+                ->whereHas('order', fn ($oq) => $oq->visibleToAdmin($request->user()))
+                ->pluck('id');
+
+            if ($authorizedReqIds->isEmpty()) {
+                return;
+            }
+
             if ($validated['type'] === 'toast') {
                 PaymentVerificationRequest::query()
-                    ->whereIn('id', $ids)
+                    ->whereIn('id', $authorizedReqIds)
                     ->whereNull('admin_toast_seen_at')
                     ->update(['admin_toast_seen_at' => $now]);
 
@@ -343,17 +468,17 @@ class AdminOrderController extends Controller
             }
 
             $orderIds = PaymentVerificationRequest::query()
-                ->whereIn('id', $ids)
+                ->whereIn('id', $authorizedReqIds)
                 ->pluck('order_id')
                 ->unique()
                 ->values();
 
             PaymentVerificationRequest::query()
-                ->whereIn('id', $ids)
+                ->whereIn('id', $authorizedReqIds)
                 ->update(['admin_modal_seen_at' => $now]);
 
             PaymentVerificationRequest::query()
-                ->whereIn('id', $ids)
+                ->whereIn('id', $authorizedReqIds)
                 ->whereNull('admin_toast_seen_at')
                 ->update(['admin_toast_seen_at' => $now]);
 

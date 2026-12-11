@@ -22,9 +22,11 @@ class ReportController extends Controller
     public function index(Request $request): View
     {
         $resolved = $this->dateRangeResolver->resolve($request, '30d');
+        $connectionIds = \App\Models\BinanceConnection::ownedIdsFor($request->user());
 
         $query = Transaction::query()
             ->with(['asset', 'binanceConnection'])
+            ->whereIn('binance_connection_id', $connectionIds)
             ->whereBetween('transaction_date', [$resolved['from'], $resolved['to']]);
 
         $this->filterService->apply($query, $request);
@@ -72,9 +74,11 @@ class ReportController extends Controller
     private function prepareReportData(Request $request): array
     {
         $resolved = $this->dateRangeResolver->resolve($request, '30d');
+        $connectionIds = \App\Models\BinanceConnection::ownedIdsFor($request->user());
 
         $query = Transaction::query()
             ->with(['asset', 'binanceConnection'])
+            ->whereIn('binance_connection_id', $connectionIds)
             ->whereBetween('transaction_date', [$resolved['from'], $resolved['to']]);
 
         $this->filterService->apply($query, $request);

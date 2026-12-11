@@ -83,6 +83,12 @@ class LoginController extends Controller
             $user->id
         );
 
+        if ($user->must_change_password) {
+            return redirect()
+                ->route('password.change.form')
+                ->with('info', 'Por seguridad, cambia tu contraseña temporal en este primer inicio de sesión.');
+        }
+
         if (! $user->hasPermission('dashboard.view')) {
             return redirect()->route('compras.index');
         }

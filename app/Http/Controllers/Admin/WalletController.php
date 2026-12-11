@@ -23,16 +23,18 @@ class WalletController extends Controller
 
     public function index(Request $request): View
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first() ?? BinanceConnection::query()->first();
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
         $query = Transaction::query()
             ->with(['asset', 'walletMovement', 'binanceConnection'])
-            ->where('module', Transaction::MODULE_WALLET);
+            ->where('module', Transaction::MODULE_WALLET)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         $this->filterService->apply($query, $request);
 
         $transactions = $query->paginate(20)->withQueryString();
-        $balances = $this->analytics->latestBalancesQuery()->limit(12)->get();
+        $balances = $this->analytics->latestBalancesQuery($connection?->id)->limit(12)->get();
 
         return view('admin.wallet.index', [
             'transactions' => $transactions,
@@ -44,12 +46,14 @@ class WalletController extends Controller
 
     public function transfers(Request $request): View
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first() ?? BinanceConnection::query()->first();
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
         $query = Transaction::query()
             ->with(['asset', 'walletMovement', 'binanceConnection'])
             ->where('module', Transaction::MODULE_WALLET)
-            ->where('transaction_type', WalletMovement::TYPE_TRANSFER);
+            ->where('transaction_type', WalletMovement::TYPE_TRANSFER)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         $this->filterService->apply($query, $request);
 
@@ -64,9 +68,11 @@ class WalletController extends Controller
 
     public function exportCsv(Request $request): StreamedResponse
     {
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
         $query = Transaction::query()
             ->with(['asset', 'walletMovement'])
-            ->where('module', Transaction::MODULE_WALLET);
+            ->where('module', Transaction::MODULE_WALLET)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         $this->filterService->apply($query, $request);
 

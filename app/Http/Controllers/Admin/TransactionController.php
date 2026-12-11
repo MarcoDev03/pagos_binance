@@ -19,7 +19,10 @@ class TransactionController extends Controller
 
     public function index(Request $request): View
     {
-        $query = Transaction::query()->with(['asset', 'binanceConnection']);
+        $connectionIds = \App\Models\BinanceConnection::ownedIdsFor($request->user());
+        $query = Transaction::query()
+            ->with(['asset', 'binanceConnection'])
+            ->whereIn('binance_connection_id', $connectionIds);
         $this->filterService->apply($query, $request);
 
         return view('admin.transactions.index', [
@@ -28,7 +31,7 @@ class TransactionController extends Controller
         ]);
     }
 
-    public function show(Transaction $transaction): View
+    public function show(Request $request, Transaction $transaction): View
     {
         $transaction->load([
             'asset',
@@ -38,6 +41,10 @@ class TransactionController extends Controller
             'spotOrder',
             'walletMovement',
         ]);
+
+        if (! $transaction->binanceConnection?->isOwnedBy($request->user())) {
+            abort(403, 'No tienes autorización para consultar transacciones de otro administrador.');
+        }
 
         return view('admin.transactions.show', [
             'transaction' => $transaction,
@@ -69,7 +76,10 @@ class TransactionController extends Controller
 
     private function buildExportPayload(Request $request): array
     {
-        $query = Transaction::query()->with(['asset', 'binanceConnection']);
+        $connectionIds = \App\Models\BinanceConnection::ownedIdsFor($request->user());
+        $query = Transaction::query()
+            ->with(['asset', 'binanceConnection'])
+            ->whereIn('binance_connection_id', $connectionIds);
         $this->filterService->apply($query, $request);
 
         $headers = ['ID', 'Módulo', 'ID Externo', 'Nº Orden', 'Tipo', 'Dirección', 'Activo', 'Importe', 'Precio', 'Total', 'Fiat', 'Importe Fiat', 'Comisión', 'Estado', 'Fecha'];

@@ -20,11 +20,13 @@ class P2PController extends Controller
 
     public function index(Request $request): View
     {
-        $connection = BinanceConnection::query()->where('enabled', true)->first() ?? BinanceConnection::query()->first();
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
+        $connection = BinanceConnection::resolveForUser($request->user(), true);
 
         $query = Transaction::query()
             ->with(['asset', 'p2pOrder', 'binanceConnection'])
-            ->where('module', Transaction::MODULE_P2P);
+            ->where('module', Transaction::MODULE_P2P)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         if ($tradeType = $request->input('trade_type')) {
             $query->where('transaction_type', 'P2P_'.strtoupper($tradeType));
@@ -35,10 +37,10 @@ class P2PController extends Controller
         $transactions = $query->paginate(20)->withQueryString();
 
         $totals = [
-            'buys_count' => Transaction::query()->where('module', Transaction::MODULE_P2P)->where('transaction_type', 'P2P_BUY')->count(),
-            'buys_amount' => (float) Transaction::query()->where('module', Transaction::MODULE_P2P)->where('transaction_type', 'P2P_BUY')->sum('amount'),
-            'sells_count' => Transaction::query()->where('module', Transaction::MODULE_P2P)->where('transaction_type', 'P2P_SELL')->count(),
-            'sells_amount' => (float) Transaction::query()->where('module', Transaction::MODULE_P2P)->where('transaction_type', 'P2P_SELL')->sum('amount'),
+            'buys_count' => Transaction::query()->where('module', Transaction::MODULE_P2P)->whereIn('binance_connection_id', $connectionIds)->where('transaction_type', 'P2P_BUY')->count(),
+            'buys_amount' => (float) Transaction::query()->where('module', Transaction::MODULE_P2P)->whereIn('binance_connection_id', $connectionIds)->where('transaction_type', 'P2P_BUY')->sum('amount'),
+            'sells_count' => Transaction::query()->where('module', Transaction::MODULE_P2P)->whereIn('binance_connection_id', $connectionIds)->where('transaction_type', 'P2P_SELL')->count(),
+            'sells_amount' => (float) Transaction::query()->where('module', Transaction::MODULE_P2P)->whereIn('binance_connection_id', $connectionIds)->where('transaction_type', 'P2P_SELL')->sum('amount'),
         ];
 
         return view('admin.p2p.index', [
@@ -51,9 +53,11 @@ class P2PController extends Controller
 
     public function exportCsv(Request $request): StreamedResponse
     {
+        $connectionIds = BinanceConnection::ownedIdsFor($request->user());
         $query = Transaction::query()
             ->with(['asset', 'p2pOrder'])
-            ->where('module', Transaction::MODULE_P2P);
+            ->where('module', Transaction::MODULE_P2P)
+            ->whereIn('binance_connection_id', $connectionIds);
 
         if ($tradeType = $request->input('trade_type')) {
             $query->where('transaction_type', 'P2P_'.strtoupper($tradeType));

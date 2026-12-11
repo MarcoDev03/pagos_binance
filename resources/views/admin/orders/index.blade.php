@@ -5,11 +5,16 @@
 @section('page-subtitle', 'Control administrativo de pedidos, códigos enviados y conciliación automática con Binance Pay')
 
 @section('page-actions')
+    @can('orders.manage')
+        <a href="{{ route('admin.sales.index') }}" class="btn btn-dark-outline btn-sm">
+            <i class="bi bi-bag-check me-1"></i> Ventas confirmadas
+        </a>
+    @endcan
     @can('sync.run')
         <form method="POST" action="{{ route('admin.pay.sync') }}" class="d-inline">
             @csrf
             <button type="submit" class="btn btn-binance btn-sm">
-                <i class="bi bi-arrow-repeat me-1"></i> Sincronizar desde Binance
+                <i class="bi bi-arrow-repeat me-1"></i> Sincronizar pagos Binance
             </button>
         </form>
     @endcan
@@ -42,7 +47,7 @@
                     <label class="form-label">Estado</label>
                     <select name="status" class="form-select form-select-sm">
                         <option value="">Todos</option>
-                        @foreach (['PENDIENTE DE PAGO', 'PENDIENTE DE VERIFICACIÓN', 'VERIFICANDO', 'VERIFICADO', 'RECHAZADO'] as $st)
+                        @foreach (['PENDIENTE DE PAGO', 'PENDIENTE DE VERIFICACIÓN', 'VERIFICANDO', 'PAGO RECIBIDO', 'VERIFICADO', 'COMPLETADO', 'RECHAZADO', 'CANCELADO'] as $st)
                             <option value="{{ $st }}" {{ request('status') === $st ? 'selected' : '' }}>{{ $st }}</option>
                         @endforeach
                     </select>
@@ -69,9 +74,10 @@
                 <th>Nº Pedido</th>
                 <th>Usuario</th>
                 <th>Productos adquiridos</th>
-                <th class="text-end">Total USDT</th>
+                <th class="text-end">Total</th>
                 <th>Código enviado</th>
-                <th>Estado</th>
+                <th>Estado pedido</th>
+                <th>Estado pago</th>
                 <th>Fecha compra</th>
                 <th>Fecha verificación</th>
                 <th class="text-end">Acción</th>
@@ -89,9 +95,15 @@
                         <div>{{ $item->quantity }}x {{ $item->product_name }}</div>
                     @endforeach
                 </td>
-                <td class="text-end font-mono-num fw-semibold text-warning">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} USDT</td>
-                <td class="font-mono-num small">{{ $order->submitted_transaction_code ?? '—' }}</td>
+                <td class="text-end font-mono-num fw-semibold text-warning">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} {{ $order->currency ?: 'USDT' }}</td>
+                <td class="font-mono-num small">
+                    {{ $order->submitted_transaction_code ?? '—' }}
+                    @if ($order->latestVerificationRequest?->hasReceiptImage())
+                        <span class="badge badge-soft-info ms-1" title="Incluye captura OCR">OCR</span>
+                    @endif
+                </td>
                 <td><x-admin.status-badge :status="$order->status" /></td>
+                <td><x-admin.status-badge :status="$order->paymentStatusLabel()" /></td>
                 <td class="font-mono-num small text-secondary">{{ $order->created_at?->format('Y-m-d H:i:s') }}</td>
                 <td class="font-mono-num small text-secondary">{{ $order->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</td>
                 <td class="text-end">
@@ -101,7 +113,7 @@
                 </td>
             </tr>
         @empty
-            <x-admin.empty-state colspan="9" title="Sin pedidos registrados" message="Aún no se han realizado compras desde la tienda." />
+            <x-admin.empty-state colspan="10" title="Sin pedidos registrados" message="Aún no se han realizado compras desde la tienda." />
         @endforelse
         <x-slot:footer>
             <x-admin.pagination :paginator="$orders" />

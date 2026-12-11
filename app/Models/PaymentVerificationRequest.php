@@ -15,11 +15,19 @@ class PaymentVerificationRequest extends Model
     public const OUTCOME_NO_PAYMENTS = 'no_payments';
     public const OUTCOME_MISMATCH = 'mismatch';
     public const OUTCOME_API_ERROR = 'api_error';
+    public const OUTCOME_UNIDENTIFIED = 'unidentified';
+    public const OUTCOME_UNCONFIRMED = 'unconfirmed';
 
     protected $fillable = [
         'order_id',
         'user_id',
         'submitted_code',
+        'receipt_image_path',
+        'receipt_original_name',
+        'ocr_raw_text',
+        'ocr_extracted_data',
+        'ocr_order_id',
+        'ocr_comparison_result',
         'attempt_number',
         'status',
         'verification_outcome',
@@ -30,6 +38,7 @@ class PaymentVerificationRequest extends Model
         'verified_amount',
         'verified_currency',
         'verified_receiver_id',
+        'binance_source',
         'failure_reason',
         'verification_payload',
         'checked_at',
@@ -43,12 +52,18 @@ class PaymentVerificationRequest extends Model
         return [
             'attempt_number' => 'integer',
             'verified_amount' => 'decimal:8',
+            'ocr_extracted_data' => 'array',
             'verification_payload' => 'array',
             'checked_at' => 'datetime',
             'verified_at' => 'datetime',
             'admin_toast_seen_at' => 'datetime',
             'admin_modal_seen_at' => 'datetime',
         ];
+    }
+
+    public function hasReceiptImage(): bool
+    {
+        return ! empty($this->receipt_image_path);
     }
 
     public function order(): BelongsTo

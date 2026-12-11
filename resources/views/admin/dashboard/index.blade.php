@@ -1,385 +1,428 @@
 @extends('layouts.admin')
 
-@section('title', 'Dashboard')
-@section('page-title', 'Dashboard Operativo')
-@section('page-subtitle', 'Resumen consolidado en tiempo real desde MySQL y sincronizaciones Binance API')
+@section('title', 'Dashboard Comercial')
+@section('page-title', 'Panel Comercial')
+@section('page-subtitle', 'Resumen de ventas, pedidos, productos y pagos verificados con Binance')
 
 @section('page-actions')
-    @can('sync.view')
+    @can('products.manage')
+        <a href="{{ route('admin.products.index') }}" class="btn btn-dark-outline btn-sm">
+            <i class="bi bi-box-seam me-1"></i> Productos
+        </a>
+    @endcan
+    @can('orders.manage')
+        <a href="{{ route('admin.orders.index') }}" class="btn btn-dark-outline btn-sm">
+            <i class="bi bi-receipt-cutoff me-1"></i> Pedidos
+        </a>
+    @endcan
+    @can('sync.run')
         <a href="{{ route('admin.synchronization.index') }}" class="btn btn-binance btn-sm">
-            <i class="bi bi-arrow-repeat me-1"></i> Sincronizar ahora
+            <i class="bi bi-arrow-repeat me-1"></i> Sincronizar pagos
         </a>
     @endcan
 @endsection
 
 @section('content')
-    <x-admin.connection-notice :connection="$activeConnection" module-name="Binance" />
+    @php
+        $kpis = $summary['kpis'];
+        $charts = $summary['charts'];
+        $hasBinanceReceiver = $paymentSetting && ($paymentSetting->hasPayId() || $paymentSetting->hasQrImage());
+    @endphp
 
-    {{-- Filtros de período --}}
+    {{-- Filtros de período y estado operativo --}}
     <div class="bn-card mb-4">
         <div class="bn-card-body py-3">
-            <form method="GET" action="{{ route('admin.dashboard') }}" class="row g-2 align-items-end">
-                <div class="col-12 col-lg-auto">
-                    <label class="form-label d-block">Período</label>
-                    <div class="btn-group flex-wrap" role="group" aria-label="Filtros rápidos">
-                        @foreach ([
-                            'today' => 'Hoy',
-                            '7d' => 'Últimos 7 días',
-                            '30d' => 'Últimos 30 días',
-                            'this_month' => 'Este mes',
-                            'last_month' => 'Mes anterior',
-                            'custom' => 'Personalizado',
-                        ] as $key => $label)
-                            <button type="submit" name="range" value="{{ $key }}"
-                                class="btn btn-sm {{ $range === $key ? 'btn-binance' : 'btn-dark-outline' }}">
-                                {{ $label }}
+            <div class="row g-3 align-items-end justify-content-between">
+                <div class="col-12 col-lg-8">
+                    <form method="GET" action="{{ route('admin.dashboard') }}" class="row g-2 align-items-end">
+                        <div class="col-6 col-sm-4 col-md-3">
+                            <label class="form-label">Desde</label>
+                            <input type="date" name="date_from" value="{{ $dateFrom }}" class="form-control form-control-sm">
+                        </div>
+                        <div class="col-6 col-sm-4 col-md-3">
+                            <label class="form-label">Hasta</label>
+                            <input type="date" name="date_to" value="{{ $dateTo }}" class="form-control form-control-sm">
+                        </div>
+                        <div class="col-auto">
+                            <button type="submit" class="btn btn-binance btn-sm">
+                                <i class="bi bi-funnel me-1"></i> Aplicar período
                             </button>
-                        @endforeach
-                    </div>
+                            <a href="{{ route('admin.dashboard') }}" class="btn btn-dark-outline btn-sm">Últimos 30 días</a>
+                        </div>
+                    </form>
                 </div>
-
-                <div class="col-6 col-md-2">
-                    <label class="form-label">Desde</label>
-                    <input type="date" name="date_from" value="{{ $dateFrom }}" class="form-control form-control-sm">
+                <div class="col-12 col-lg-4 d-flex flex-wrap gap-2 justify-content-lg-end">
+                    <span class="badge {{ ($paymentSetting && ! $paymentSetting->is_active) ? 'badge-soft-red' : ($hasBinanceReceiver ? 'badge-soft-green' : 'badge-soft-amber') }}">
+                        <i class="bi bi-qr-code me-1"></i>
+                        Método Binance: {{ ($paymentSetting && ! $paymentSetting->is_active) ? 'Deshabilitado' : ($hasBinanceReceiver ? 'Activo' : 'Sin configurar') }}
+                    </span>
+                    <span class="badge {{ $activeConnection ? 'badge-soft-green' : 'badge-soft-muted' }}">
+                        <i class="bi bi-plug me-1"></i>
+                        API Binance: {{ $activeConnection ? $activeConnection->name : 'Sin conexión' }}
+                    </span>
                 </div>
-
-                <div class="col-6 col-md-2">
-                    <label class="form-label">Hasta</label>
-                    <input type="date" name="date_to" value="{{ $dateTo }}" class="form-control form-control-sm">
-                </div>
-
-                <div class="col-12 col-md-3">
-                    <label class="form-label">Conexión</label>
-                    <select name="connection_id" class="form-select form-select-sm">
-                        <option value="">Todas las conexiones</option>
-                        @foreach ($connections as $conn)
-                            <option value="{{ $conn->id }}" {{ (int) $selectedConnectionId === $conn->id ? 'selected' : '' }}>
-                                {{ $conn->name }} ({{ strtoupper($conn->environment) }})
-                            </option>
-                        @endforeach
-                    </select>
-                </div>
-
-                <div class="col-12 col-md-auto">
-                    <button type="submit" name="range" value="custom" class="btn btn-dark-outline btn-sm">
-                        <i class="bi bi-calendar-check me-1"></i> Aplicar rango
-                    </button>
-                </div>
-            </form>
+            </div>
         </div>
     </div>
 
-    {{-- 10 Tarjetas principales --}}
+    {{-- KPIs Comerciales --}}
     <div class="row g-3 mb-4">
-        <div class="col-6 col-md-4 col-xl">
+        <div class="col-6 col-xl-3">
             <x-admin.stat-card
-                label="Balance disponible"
-                :value="number_format($kpis['available_balance'], 4)"
-                :sub="$kpis['assets_count'] . ' activos en última foto'"
-                icon="bi-wallet2"
+                label="Total ventas (período)"
+                :value="number_format((float) $kpis['sales_total_usdt'], 2) . ' USDT'"
+                :hint="'Acumulado histórico: ' . number_format((float) $kpis['sales_all_time_usdt'], 2) . ' USDT'"
+                icon="bi-cash-stack"
                 tone="green"
             />
         </div>
-        <div class="col-6 col-md-4 col-xl">
+        <div class="col-6 col-xl-3">
             <x-admin.stat-card
-                label="Balance total"
-                :value="number_format($kpis['total_balance'], 4)"
-                sub="Disponible + Bloqueado"
-                icon="bi-safe2"
-                tone="yellow"
-            />
-        </div>
-        <div class="col-6 col-md-4 col-xl">
-            <x-admin.stat-card
-                label="Total operaciones"
-                :value="number_format($kpis['total_operations'])"
-                sub="En el rango seleccionado"
-                icon="bi-layers"
-                tone="blue"
-            />
-        </div>
-        <div class="col-6 col-md-4 col-xl">
-            <x-admin.stat-card
-                label="Completadas"
-                :value="number_format($kpis['completed_operations'])"
-                sub="Operaciones liquidadas"
-                icon="bi-check2-circle"
-                tone="green"
-            />
-        </div>
-        <div class="col-6 col-md-4 col-xl">
-            <x-admin.stat-card
-                label="Pendientes"
-                :value="number_format($kpis['pending_operations'])"
-                sub="En proceso / abiertas"
+                label="Pedidos pendientes"
+                :value="number_format($kpis['pending_orders_count'])"
+                :hint="$kpis['pending_verification_count'] . ' por verificar pago'"
                 icon="bi-hourglass-split"
                 tone="amber"
             />
         </div>
-    </div>
-
-    <div class="row g-3 mb-4">
-        <div class="col-6 col-md-4 col-xl">
+        <div class="col-6 col-xl-3">
             <x-admin.stat-card
-                label="Canceladas / Fallidas"
-                :value="number_format($kpis['cancelled_operations'])"
-                sub="No ejecutadas"
-                icon="bi-x-circle"
-                tone="red"
+                label="Pedidos pagados / verificados"
+                :value="number_format($kpis['paid_orders_count'])"
+                :hint="$kpis['completed_orders_count'] . ' completado(s) en el período'"
+                icon="bi-patch-check"
+                tone="yellow"
             />
         </div>
-        <div class="col-6 col-md-4 col-xl">
+        <div class="col-6 col-xl-3">
             <x-admin.stat-card
-                label="Compras P2P"
-                :value="number_format($kpis['p2p_buys_count'])"
-                :sub="'Vol: ' . number_format($kpis['p2p_buys_amount'], 4)"
-                icon="bi-bag-plus"
-                tone="green"
-            />
-        </div>
-        <div class="col-6 col-md-4 col-xl">
-            <x-admin.stat-card
-                label="Ventas P2P"
-                :value="number_format($kpis['p2p_sells_count'])"
-                :sub="'Vol: ' . number_format($kpis['p2p_sells_amount'], 4)"
-                icon="bi-bag-dash"
+                label="Productos publicados"
+                :value="number_format($kpis['published_products_count'])"
+                :hint="$kpis['available_products_count'] . ' disponibles de ' . $kpis['total_products_count'] . ' totales'"
+                icon="bi-box-seam"
                 tone="blue"
             />
         </div>
-        <div class="col-6 col-md-6 col-xl">
-            <x-admin.stat-card
-                label="Depósitos"
-                :value="number_format($kpis['deposits_count'])"
-                :sub="'Vol: ' . number_format($kpis['deposits_amount'], 4)"
-                icon="bi-arrow-down-circle"
-                tone="green"
-            />
-        </div>
-        <div class="col-6 col-md-6 col-xl">
-            <x-admin.stat-card
-                label="Retiros"
-                :value="number_format($kpis['withdrawals_count'])"
-                :sub="'Vol: ' . number_format($kpis['withdrawals_amount'], 4)"
-                icon="bi-arrow-up-circle"
-                tone="red"
-            />
-        </div>
     </div>
 
-    {{-- 5 Gráficos estadísticos --}}
-    <div class="row g-3 mb-4">
+    {{-- Gráficos Comerciales --}}
+    <div class="row g-4 mb-4">
         <div class="col-12 col-xl-8">
-            <x-admin.chart-card
-                title="Evolución de movimientos por día"
-                subtitle="Cantidad de operaciones y volumen diario"
-                canvas-id="chartDailyEvolution"
-                height="280"
-            />
+            <div class="bn-card h-100">
+                <div class="bn-card-header">
+                    <div>
+                        <h2 class="bn-card-title">Evolución diaria de ventas</h2>
+                        <small class="text-secondary">Ingresos confirmados (USDT) y número de ventas por día</small>
+                    </div>
+                    <a href="{{ route('admin.sales.index') }}" class="btn btn-dark-outline btn-sm">Ver ventas</a>
+                </div>
+                <div class="bn-card-body">
+                    <div style="height: 290px;">
+                        <canvas id="chartDailySales"></canvas>
+                    </div>
+                </div>
+            </div>
         </div>
         <div class="col-12 col-xl-4">
-            <x-admin.chart-card
-                title="Estado de operaciones"
-                subtitle="Completadas vs Pendientes vs Canceladas"
-                canvas-id="chartStatusBreakdown"
-                height="280"
-            />
-        </div>
-        <div class="col-12 col-lg-4">
-            <x-admin.chart-card
-                title="Compras vs Ventas P2P"
-                subtitle="Volumen operado en C2C"
-                canvas-id="chartP2PComparison"
-                height="250"
-            />
-        </div>
-        <div class="col-12 col-lg-4">
-            <x-admin.chart-card
-                title="Distribución por criptomoneda"
-                subtitle="Operaciones por activo"
-                canvas-id="chartAssetDistribution"
-                height="250"
-            />
-        </div>
-        <div class="col-12 col-lg-4">
-            <x-admin.chart-card
-                title="Distribución por tipo de operación"
-                subtitle="Pay, P2P, Spot, Depósitos, Retiros"
-                canvas-id="chartTypeDistribution"
-                height="250"
-            />
+            <div class="bn-card h-100">
+                <div class="bn-card-header">
+                    <div>
+                        <h2 class="bn-card-title">Pedidos por estado</h2>
+                        <small class="text-secondary">Distribución actual del flujo comercial</small>
+                    </div>
+                    <a href="{{ route('admin.orders.index') }}" class="btn btn-dark-outline btn-sm">Gestionar</a>
+                </div>
+                <div class="bn-card-body d-flex align-items-center justify-content-center">
+                    <div style="height: 270px; width: 100%;">
+                        <canvas id="chartOrderStatuses"></canvas>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
-    {{-- Tabla de últimas transacciones --}}
-    <x-admin.data-table title="Últimas transacciones sincronizadas">
-        <x-slot:actions>
-            <a href="{{ route('admin.transactions.index') }}" class="btn btn-dark-outline btn-sm">Ver historial completo</a>
-        </x-slot:actions>
-        <x-slot:head>
-            <tr>
-                <th>Identificador</th>
-                <th>Tipo</th>
-                <th>Fecha</th>
-                <th>Moneda</th>
-                <th class="text-end">Importe</th>
-                <th>Estado</th>
-                <th>Módulo origen</th>
-                <th class="text-end">Acción</th>
-            </tr>
-        </x-slot:head>
-        @forelse ($latestTransactions as $tx)
-            <tr>
-                <td class="font-mono-num">{{ \Illuminate\Support\Str::limit($tx->order_number ?: $tx->external_id, 22) }}</td>
-                <td><span class="badge badge-soft-muted">{{ $tx->transaction_type }}</span></td>
-                <td class="font-mono-num small text-secondary">{{ $tx->transaction_date?->format('Y-m-d H:i') }}</td>
-                <td class="fw-semibold">{{ $tx->asset?->symbol ?? '-' }}</td>
-                <td class="text-end font-mono-num">{{ number_format((float) $tx->amount, 6) }}</td>
-                <td><x-admin.status-badge :status="$tx->status" /></td>
-                <td><span class="badge badge-soft-yellow text-uppercase">{{ $tx->module }}</span></td>
-                <td class="text-end">
-                    <a href="{{ route('admin.transactions.show', $tx) }}" class="btn btn-dark-outline btn-sm">
-                        <i class="bi bi-eye me-1"></i> Detalles
-                    </a>
-                </td>
-            </tr>
-        @empty
-            <x-admin.empty-state
-                colspan="8"
-                title="Sin transacciones sincronizadas en este período"
-                message="Conecta tus credenciales de Binance API y ejecuta una sincronización para visualizar movimientos reales."
-            />
-        @endforelse
-    </x-admin.data-table>
+    {{-- Últimos pedidos y Últimos pagos verificados --}}
+    <div class="row g-4 mb-4">
+        <div class="col-12 col-xl-6">
+            <div class="bn-card h-100">
+                <div class="bn-card-header">
+                    <h2 class="bn-card-title"><i class="bi bi-receipt text-warning me-2"></i>Últimos pedidos</h2>
+                    @can('orders.manage')
+                        <a href="{{ route('admin.orders.index') }}" class="small text-warning text-decoration-none">Ver todos</a>
+                    @endcan
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-binance align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Pedido</th>
+                                <th>Cliente</th>
+                                <th class="text-end">Total</th>
+                                <th>Estado</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($summary['latest_orders'] as $ord)
+                                <tr>
+                                    <td class="font-mono-num small">
+                                        @can('orders.manage')
+                                            <a href="{{ route('admin.orders.show', $ord) }}" class="text-white text-decoration-none fw-semibold">
+                                                {{ $ord->order_number }}
+                                            </a>
+                                        @else
+                                            <span class="text-white fw-semibold">{{ $ord->order_number }}</span>
+                                        @endcan
+                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $ord->created_at?->format('Y-m-d H:i') }}</div>
+                                    </td>
+                                    <td class="small">
+                                        <div class="text-white">{{ $ord->user?->name ?? 'Cliente' }}</div>
+                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $ord->items->count() }} producto(s)</div>
+                                    </td>
+                                    <td class="text-end font-mono-num text-warning fw-semibold small">
+                                        {{ rtrim(rtrim((string) $ord->total_usdt, '0'), '.') }} {{ $ord->currency ?: 'USDT' }}
+                                    </td>
+                                    <td><x-admin.status-badge :status="$ord->status" /></td>
+                                </tr>
+                            @empty
+                                <x-admin.empty-state colspan="4" title="Sin pedidos recientes" message="Aún no hay pedidos registrados en la tienda." />
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-xl-6">
+            <div class="bn-card h-100">
+                <div class="bn-card-header">
+                    <h2 class="bn-card-title"><i class="bi bi-patch-check text-success me-2"></i>Últimos pagos verificados</h2>
+                    @can('orders.manage')
+                        <a href="{{ route('admin.sales.index') }}" class="small text-warning text-decoration-none">Ver ventas</a>
+                    @endcan
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-binance align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>Pedido</th>
+                                <th>Código / Referencia</th>
+                                <th class="text-end">Monto</th>
+                                <th>Verificado</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($summary['latest_verified_payments'] as $paidOrder)
+                                <tr>
+                                    <td class="font-mono-num small">
+                                        <span class="text-white fw-semibold">{{ $paidOrder->order_number }}</span>
+                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $paidOrder->user?->name ?? 'Cliente' }}</div>
+                                    </td>
+                                    <td class="font-mono-num small text-secondary">
+                                        {{ $paidOrder->submitted_transaction_code ?: ($paidOrder->payTransaction?->external_id ?? '—') }}
+                                    </td>
+                                    <td class="text-end font-mono-num text-success fw-semibold small">
+                                        +{{ rtrim(rtrim((string) $paidOrder->total_usdt, '0'), '.') }} {{ $paidOrder->currency ?: 'USDT' }}
+                                    </td>
+                                    <td class="font-mono-num small text-secondary">
+                                        {{ $paidOrder->verified_at?->format('Y-m-d H:i') ?? $paidOrder->paid_at?->format('Y-m-d H:i') ?? '—' }}
+                                    </td>
+                                </tr>
+                            @empty
+                                <x-admin.empty-state colspan="4" title="Sin pagos verificados" message="Cuando un pago de cliente coincida en Binance aparecerá aquí." />
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{-- Actividad reciente del sistema y acceso rápido de pagos --}}
+    <div class="row g-4">
+        <div class="col-12 col-xl-8">
+            <div class="bn-card">
+                <div class="bn-card-header">
+                    <h2 class="bn-card-title"><i class="bi bi-activity text-warning me-2"></i>Actividad reciente</h2>
+                    @can('logs.view')
+                        <a href="{{ route('admin.logs.index') }}" class="small text-warning text-decoration-none">Ver registro completo</a>
+                    @endcan
+                </div>
+                <div class="list-group list-group-flush">
+                    @forelse ($summary['recent_activity'] as $activity)
+                        <div class="list-group-item bg-transparent border-secondary px-3 py-2 d-flex justify-content-between align-items-start gap-3">
+                            <div class="small">
+                                <span class="badge badge-soft-muted me-2">{{ $activity->module }}</span>
+                                <span class="text-white">{{ $activity->description }}</span>
+                            </div>
+                            <div class="text-end text-nowrap small text-secondary font-mono-num" style="font-size: 0.75rem;">
+                                <div>{{ $activity->created_at?->format('d/m H:i') }}</div>
+                                @if ($activity->user)
+                                    <div style="font-size: 0.7rem;">{{ $activity->user->name }}</div>
+                                @endif
+                            </div>
+                        </div>
+                    @empty
+                        <div class="p-4 text-center small text-secondary">Sin actividad reciente registrada.</div>
+                    @endforelse
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-xl-4">
+            <div class="bn-card h-100">
+                <div class="bn-card-header">
+                    <h2 class="bn-card-title"><i class="bi bi-qr-code-scan text-warning me-2"></i>Métodos de pago activos</h2>
+                </div>
+                <div class="bn-card-body small">
+                    @php $pm = $summary['payment_methods'] ?? []; @endphp
+                    <div class="p-2 rounded border border-secondary mb-2" style="background: #12161c;">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="fw-semibold text-white"><i class="bi bi-qr-code text-warning me-1"></i> 1. Binance Pay</span>
+                            <span class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_pay']['count'] ?? 0) }} mov. IN</span>
+                        </div>
+                        <div class="d-flex justify-content-between text-secondary">
+                            <span>Volumen USDT recibido</span>
+                            <span class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_pay']['usdt_total'] ?? 0), 2) }} USDT</span>
+                        </div>
+                    </div>
+
+                    <div class="p-2 rounded border border-secondary mb-3" style="background: #12161c;">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="fw-semibold text-white"><i class="bi bi-currency-bitcoin text-warning me-1"></i> 2. Binance (Transfer. internas)</span>
+                            <span class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_internal']['count'] ?? 0) }} mov.</span>
+                        </div>
+                        <div class="d-flex justify-content-between text-secondary">
+                            <span>Volumen USDT recibido</span>
+                            <span class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_internal']['usdt_total'] ?? 0), 2) }} USDT</span>
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-between mb-2">
+                        <span class="text-secondary">Binance ID / Pay ID receptor</span>
+                        <span class="font-mono-num text-white fw-semibold">{{ $paymentSetting?->binance_pay_id ?: 'No configurado' }}</span>
+                    </div>
+                    <div class="d-flex justify-content-between mb-2">
+                        <span class="text-secondary">Código QR</span>
+                        <span class="text-white">{{ ($paymentSetting && $paymentSetting->hasQrImage()) ? 'Cargado' : 'Pendiente' }}</span>
+                    </div>
+                    <div class="d-flex justify-content-between mb-3">
+                        <span class="text-secondary">Última sincronización</span>
+                        <span class="font-mono-num text-secondary">{{ $lastSync?->created_at?->format('Y-m-d H:i') ?? 'Nunca' }}</span>
+                    </div>
+
+                    <div class="d-grid gap-2">
+                        @can('pay.view')
+                            <a href="{{ route('admin.pay.index') }}" class="btn btn-dark-outline btn-sm">
+                                <i class="bi bi-qr-code me-1"></i> Historial Binance Pay
+                            </a>
+                        @endcan
+                        @can('binance.internal.view')
+                            <a href="{{ route('admin.binance.internal.index') }}" class="btn btn-dark-outline btn-sm">
+                                <i class="bi bi-currency-bitcoin me-1"></i> Historial Binance (Transfer. internas)
+                            </a>
+                        @endcan
+                        @can('settings.manage')
+                            <a href="{{ route('admin.payment-settings.index') }}" class="btn btn-binance btn-sm">
+                                <i class="bi bi-sliders me-1"></i> Configuración de pagos
+                            </a>
+                        @endcan
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 @endsection
 
 @push('scripts')
 <script>
 document.addEventListener('DOMContentLoaded', () => {
-    const chartsData = @json($charts);
+    const chartText = '#848e9c';
     const gridColor = 'rgba(43, 49, 57, 0.7)';
-    const textColor = '#848e9c';
-    Chart.defaults.color = textColor;
-    Chart.defaults.font.family = 'Inter, sans-serif';
 
-    const emptyPlugin = {
-        id: 'emptyState',
-        afterDraw(chart) {
-            const hasData = chart.data.datasets.some(ds => (ds.data || []).some(v => Number(v) > 0));
-            if (!hasData) {
-                const { ctx, width, height } = chart;
-                ctx.save();
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillStyle = '#5e6673';
-                ctx.font = '13px Inter, sans-serif';
-                ctx.fillText('Sin datos registrados en el rango', width / 2, height / 2);
-                ctx.restore();
-            }
-        }
-    };
-
-    new Chart(document.getElementById('chartDailyEvolution'), {
-        type: 'line',
-        data: {
-            labels: chartsData.daily_evolution.labels,
-            datasets: [
-                {
-                    label: 'Operaciones',
-                    data: chartsData.daily_evolution.counts,
-                    borderColor: '#fcd535',
-                    backgroundColor: 'rgba(252, 213, 53, 0.14)',
-                    tension: 0.3,
-                    fill: true,
+    const salesData = @json($charts['daily_sales']);
+    const salesCanvas = document.getElementById('chartDailySales');
+    if (salesCanvas) {
+        new Chart(salesCanvas, {
+            type: 'bar',
+            data: {
+                labels: salesData.labels.length ? salesData.labels : ['Sin datos'],
+                datasets: [
+                    {
+                        label: 'Ventas confirmadas (USDT)',
+                        data: salesData.revenues.length ? salesData.revenues : [0],
+                        backgroundColor: 'rgba(14, 203, 129, 0.75)',
+                        borderColor: '#0ecb81',
+                        borderWidth: 1,
+                        borderRadius: 6,
+                        yAxisID: 'y',
+                    },
+                    {
+                        type: 'line',
+                        label: 'Pedidos pagados',
+                        data: salesData.orders.length ? salesData.orders : [0],
+                        borderColor: '#f0b90b',
+                        backgroundColor: 'rgba(240, 185, 11, 0.15)',
+                        tension: 0.3,
+                        fill: false,
+                        yAxisID: 'y1',
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { labels: { color: '#eaecef' } }
                 },
-                {
-                    label: 'Volumen',
-                    data: chartsData.daily_evolution.volumes,
-                    borderColor: '#0ecb81',
-                    backgroundColor: 'rgba(14, 203, 129, 0.08)',
-                    tension: 0.3,
-                    yAxisID: 'y1',
+                scales: {
+                    x: { ticks: { color: chartText }, grid: { color: gridColor } },
+                    y: {
+                        type: 'linear',
+                        position: 'left',
+                        ticks: { color: chartText },
+                        grid: { color: gridColor },
+                        beginAtZero: true
+                    },
+                    y1: {
+                        type: 'linear',
+                        position: 'right',
+                        ticks: { color: '#f0b90b', precision: 0 },
+                        grid: { drawOnChartArea: false },
+                        beginAtZero: true
+                    }
                 }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-                x: { grid: { color: gridColor } },
-                y: { beginAtZero: true, grid: { color: gridColor } },
-                y1: { beginAtZero: true, position: 'right', grid: { drawOnChartArea: false } }
             }
-        },
-        plugins: [emptyPlugin]
-    });
+        });
+    }
 
-    new Chart(document.getElementById('chartStatusBreakdown'), {
-        type: 'doughnut',
-        data: {
-            labels: chartsData.status_breakdown.labels,
-            datasets: [{
-                data: chartsData.status_breakdown.data,
-                backgroundColor: ['#0ecb81', '#f59e0b', '#f6465d'],
-                borderColor: '#181a20',
-                borderWidth: 2
-            }]
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } },
-        plugins: [emptyPlugin]
-    });
-
-    new Chart(document.getElementById('chartP2PComparison'), {
-        type: 'bar',
-        data: {
-            labels: chartsData.p2p_comparison.labels,
-            datasets: [
-                { label: 'Compras P2P', data: chartsData.p2p_comparison.buys, backgroundColor: '#0ecb81', borderRadius: 4 },
-                { label: 'Ventas P2P', data: chartsData.p2p_comparison.sells, backgroundColor: '#3b82f6', borderRadius: 4 }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: { x: { grid: { color: gridColor } }, y: { beginAtZero: true, grid: { color: gridColor } } }
-        },
-        plugins: [emptyPlugin]
-    });
-
-    new Chart(document.getElementById('chartAssetDistribution'), {
-        type: 'doughnut',
-        data: {
-            labels: chartsData.asset_distribution.labels,
-            datasets: [{
-                data: chartsData.asset_distribution.counts,
-                backgroundColor: ['#fcd535', '#0ecb81', '#3b82f6', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6', '#f6465d'],
-                borderColor: '#181a20',
-                borderWidth: 2
-            }]
-        },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } },
-        plugins: [emptyPlugin]
-    });
-
-    new Chart(document.getElementById('chartTypeDistribution'), {
-        type: 'bar',
-        data: {
-            labels: chartsData.type_distribution.labels,
-            datasets: [{
-                label: 'Movimientos',
-                data: chartsData.type_distribution.counts,
-                backgroundColor: '#fcd535',
-                borderRadius: 4
-            }]
-        },
-        options: {
-            indexAxis: 'y',
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: { x: { beginAtZero: true, grid: { color: gridColor } }, y: { grid: { color: gridColor } } }
-        },
-        plugins: [emptyPlugin]
-    });
+    const statusData = @json($charts['order_statuses']);
+    const statusCanvas = document.getElementById('chartOrderStatuses');
+    if (statusCanvas) {
+        new Chart(statusCanvas, {
+            type: 'doughnut',
+            data: {
+                labels: statusData.labels.length ? statusData.labels : ['Sin pedidos'],
+                datasets: [{
+                    data: statusData.counts.length ? statusData.counts : [1],
+                    backgroundColor: statusData.counts.length
+                        ? ['#0ecb81', '#f0b90b', '#3861fb', '#f6465d', '#2b3139', '#a3a8b3']
+                        : ['#2b3139'],
+                    borderColor: '#1e2329',
+                    borderWidth: 2
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        position: 'bottom',
+                        labels: { color: '#eaecef', boxWidth: 12, padding: 12 }
+                    }
+                }
+            }
+        });
+    }
 });
 </script>
 @endpush
