@@ -86,6 +86,10 @@
         <div class="col-12 col-lg-5">
             @if (! $order->isPaid())
                 @php
+                    $attemptsUsed = $order->verificationAttemptsUsed();
+                    $maxAttempts = $order->maxVerificationAttempts();
+                    $attemptsRemaining = $order->remainingVerificationAttempts();
+                    $attemptsExhausted = $order->hasExhaustedVerificationAttempts();
                     $showUploadDirectly = $order->verificationRequests->isNotEmpty()
                         || $order->status === \App\Models\Order::STATUS_PENDIENTE_VERIFICACION
                         || $order->status === \App\Models\Order::STATUS_RECHAZADO;
@@ -93,24 +97,33 @@
                 <div id="orderPaymentCard" class="bn-card mb-4">
                     <div class="bn-card-header">
                         <h2 class="bn-card-title text-warning">Opciones de pago Binance</h2>
+                        <span id="orderAttemptsSummary" class="badge {{ $attemptsExhausted ? 'badge-soft-danger' : 'badge-soft-info' }} font-mono-num">
+                            Intentos: <span id="orderAttemptsUsed">{{ $attemptsUsed }}</span>/{{ $maxAttempts }} · Restantes: <span id="orderAttemptsRemaining">{{ $attemptsRemaining }}</span>
+                        </span>
                     </div>
                     <div class="bn-card-body">
                         <div class="mb-3 text-center p-3 rounded border border-secondary" style="background: #12161c;">
-                            <div class="small fw-semibold text-white mb-2">Opción A: QR de Binance</div>
+                            <div class="small fw-semibold text-white mb-2">Pago con QR</div>
                             @if ($paymentSetting?->hasQrImage())
-                                <img src="{{ route('compras.qr-image', ['order' => $order->id, 'v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}" alt="QR Binance" class="img-fluid rounded bg-white p-2" style="max-height: 190px;">
+                                <img src="{{ route('compras.qr-image', ['order' => $order->id, 'v' => $paymentSetting->updated_at?->timestamp ?? 1]) }}" alt="QR de pago" class="img-fluid rounded bg-white p-2" style="max-height: 190px;">
                             @else
                                 <div class="small text-warning">QR no configurado por el vendedor.</div>
                             @endif
                         </div>
 
                         <div class="mb-3 p-3 rounded border border-secondary" style="background: #12161c;">
-                            <div class="small fw-semibold text-white mb-2">Opción B: Identificador Binance</div>
+                            <div class="small fw-semibold text-white mb-1">ID</div>
+                            <p class="small text-secondary mb-2">Envía el importe exacto en USDT utilizando el ID del vendedor como identificador de destino.</p>
                             @php $displayPayId = $paymentSetting?->binance_pay_id ?: $paymentSetting?->binance_uid; @endphp
                             @if (! empty($displayPayId))
-                                <div class="input-group input-group-sm">
-                                    <input type="text" id="detailPayId" class="form-control font-mono-num text-warning fw-bold" value="{{ $displayPayId }}" readonly>
-                                    <button type="button" class="btn btn-dark-outline" onclick="navigator.clipboard?.writeText('{{ $displayPayId }}')">Copiar</button>
+                                <div class="d-flex align-items-center justify-content-between gap-2 px-3 py-2 rounded border border-secondary" style="background: #0b0e11;">
+                                    <span id="detailPayId" class="font-mono-num text-warning fw-bold fs-5 user-select-all text-break">{{ $displayPayId }}</span>
+                                    <button type="button" id="btnCopyDetailPayId" class="btn btn-dark-outline btn-sm text-nowrap" data-copy-value="{{ $displayPayId }}" title="Copiar identificador Binance">
+                                        <i class="bi bi-clipboard me-1"></i> Copiar
+                                    </button>
+                                </div>
+                                <div id="detailPayIdCopyFeedback" class="small text-success mt-2 d-none">
+                                    <i class="bi bi-check-circle me-1"></i>Identificador copiado al portapapeles.
                                 </div>
                             @else
                                 <div class="small text-warning">Identificador no configurado por el vendedor.</div>
@@ -119,15 +132,22 @@
 
                         <div id="orderVerifyFeedback" class="alert border-0 small {{ session('error') ? '' : 'd-none' }}" role="alert" style="{{ session('error') ? 'background: rgba(246,70,93,0.14); color: #f6465d;' : '' }}">{{ session('error') }}</div>
 
-                        @if (! $showUploadDirectly)
-                            <div id="orderAlreadyPaidCta" class="mb-2">
-                                <button type="button" id="btnOrderAlreadyPaid" class="btn btn-binance w-100">
-                                    <i class="bi bi-check2-circle me-1"></i> Ya pagué
-                                </button>
+                        <div id="orderAttemptsExhaustedAlert" class="alert border-0 small mb-0 {{ $attemptsExhausted ? '' : 'd-none' }}" role="alert" style="background: rgba(246,70,93,0.14); color: #f6465d;">
+                            <div class="fw-semibold">
+                                <i class="bi bi-lock-fill me-1"></i>Has agotado los {{ $maxAttempts }} intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.
                             </div>
-                        @endif
+                        </div>
 
-                        <form id="orderVerifyForm" method="POST" action="{{ route('compras.orders.verify', $order) }}" enctype="multipart/form-data" class="{{ $showUploadDirectly ? '' : 'd-none' }}">
+                        @if (! $attemptsExhausted)
+                            @if (! $showUploadDirectly)
+                                <div id="orderAlreadyPaidCta" class="mb-2">
+                                    <button type="button" id="btnOrderAlreadyPaid" class="btn btn-binance w-100">
+                                        <i class="bi bi-check2-circle me-1"></i> Ya pagué
+                                    </button>
+                                </div>
+                            @endif
+
+                            <form id="orderVerifyForm" method="POST" action="{{ route('compras.orders.verify', $order) }}" enctype="multipart/form-data" class="{{ $showUploadDirectly ? '' : 'd-none' }}">
                             @csrf
                             <label for="orderReceiptImageInput" class="form-label">Sube la captura del comprobante de Binance (JPG, JPEG, PNG)</label>
                             <input type="file" id="orderReceiptImageInput" name="receipt_image" class="form-control mb-2" accept="image/png,image/jpeg,.jpg,.jpeg,.png" required>
@@ -149,6 +169,7 @@
                                 <i class="bi bi-shield-check me-1"></i> Verificar pago
                             </button>
                         </form>
+                        @endif
                     </div>
                 </div>
 
@@ -195,6 +216,43 @@ document.addEventListener('DOMContentLoaded', () => {
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
     const fileInput = document.getElementById('orderReceiptImageInput');
     const replaceBtn = document.getElementById('btnOrderReplaceReceipt');
+    const copyDetailBtn = document.getElementById('btnCopyDetailPayId');
+    const detailPayIdEl = document.getElementById('detailPayId');
+    const detailCopyFeedback = document.getElementById('detailPayIdCopyFeedback');
+    let copyDetailTimer = null;
+
+    copyDetailBtn?.addEventListener('click', async () => {
+        const valueToCopy = copyDetailBtn.getAttribute('data-copy-value') || detailPayIdEl?.textContent?.trim() || '';
+        if (!valueToCopy) return;
+
+        let copied = false;
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(valueToCopy);
+                copied = true;
+            }
+        } catch (_) {}
+
+        if (!copied && detailPayIdEl && window.getSelection && document.createRange) {
+            const range = document.createRange();
+            range.selectNodeContents(detailPayIdEl);
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            try {
+                document.execCommand('copy');
+            } catch (_) {}
+            selection?.removeAllRanges();
+        }
+
+        copyDetailBtn.innerHTML = '<i class="bi bi-check2 me-1"></i> Copiado';
+        detailCopyFeedback?.classList.remove('d-none');
+        if (copyDetailTimer) clearTimeout(copyDetailTimer);
+        copyDetailTimer = setTimeout(() => {
+            copyDetailBtn.innerHTML = '<i class="bi bi-clipboard me-1"></i> Copiar';
+            detailCopyFeedback?.classList.add('d-none');
+        }, 2500);
+    });
     const alreadyPaidBtn = document.getElementById('btnOrderAlreadyPaid');
     const alreadyPaidCta = document.getElementById('orderAlreadyPaidCta');
     const submitBtn = document.getElementById('btnOrderDetailVerify');
@@ -261,7 +319,7 @@ document.addEventListener('DOMContentLoaded', () => {
         statusBadgeWrap.innerHTML = `<span class="badge ${cls} fw-semibold">${status}</span>`;
     };
 
-    const showFeedback = (tone, message) => {
+    const showFeedback = (tone, message, detailMessage = null) => {
         if (!feedback) return;
         if (hideErrorTimer) {
             clearTimeout(hideErrorTimer);
@@ -278,8 +336,46 @@ document.addEventListener('DOMContentLoaded', () => {
             feedback.style.background = 'rgba(14,203,129,0.14)';
             feedback.style.color = '#0ecb81';
         }
-        feedback.textContent = message;
+        feedback.innerHTML = '';
+        const mainLine = document.createElement('div');
+        mainLine.className = 'fw-semibold';
+        mainLine.textContent = message;
+        feedback.appendChild(mainLine);
+
+        if (detailMessage && detailMessage !== message) {
+            const subLine = document.createElement('div');
+            subLine.className = 'mt-1 opacity-75';
+            subLine.textContent = 'Motivo: ' + detailMessage;
+            feedback.appendChild(subLine);
+        }
+
         feedback.classList.remove('d-none');
+    };
+
+    const syncAttemptUI = (data) => {
+        const usedEl = document.getElementById('orderAttemptsUsed');
+        const remEl = document.getElementById('orderAttemptsRemaining');
+        const summaryEl = document.getElementById('orderAttemptsSummary');
+        const exhaustedEl = document.getElementById('orderAttemptsExhaustedAlert');
+
+        if (typeof data.attempts_used === 'number' && usedEl) {
+            usedEl.textContent = String(data.attempts_used);
+        }
+        if (typeof data.attempts_remaining === 'number' && remEl) {
+            remEl.textContent = String(data.attempts_remaining);
+        }
+
+        if (data.attempts_exhausted || (typeof data.attempts_remaining === 'number' && data.attempts_remaining <= 0)) {
+            if (summaryEl) {
+                summaryEl.className = 'badge badge-soft-danger font-mono-num';
+            }
+            alreadyPaidCta?.classList.add('d-none');
+            form.classList.add('d-none');
+            if (submitBtn) submitBtn.disabled = true;
+            if (fileInput) fileInput.disabled = true;
+            if (replaceBtn) replaceBtn.disabled = true;
+            exhaustedEl?.classList.remove('d-none');
+        }
     };
 
     const setControlsEnabled = (enabled) => {
@@ -302,18 +398,24 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    const showPendingRetryOutcome = (outcome, message) => {
+    const showPendingRetryOutcome = (outcome, message, data = {}) => {
         if (pollTimer) clearInterval(pollTimer);
         setBadge('PENDIENTE DE VERIFICACIÓN');
+        syncAttemptUI(data);
+
+        if (data.attempts_exhausted) {
+            showFeedback('error', message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.', data.outcome_message || null);
+            return;
+        }
 
         if (outcome === 'api_error') {
-            showFeedback('warning', message || 'No se pudo consultar Binance. Inténtalo nuevamente');
+            showFeedback('warning', message || 'No se pudo consultar Binance. Inténtalo nuevamente', data.outcome_message || null);
             setControlsEnabled(true);
             return;
         }
 
         const tone = (outcome === 'no_payments' || outcome === 'unconfirmed' || outcome === 'unidentified') ? 'warning' : 'error';
-        showFeedback(tone, message || 'El código no coincide');
+        showFeedback(tone, message || 'Verificación no exitosa.', data.outcome_message || null);
         setControlsEnabled(true);
     };
 
@@ -329,7 +431,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (state.is_paid || state.status === 'VERIFICADO' || state.outcome === 'verified') {
                     showSuccessState(state);
                 } else {
-                    showPendingRetryOutcome(state.outcome || 'mismatch', state.message);
+                    showPendingRetryOutcome(state.outcome || 'mismatch', state.message, state);
                 }
             } catch (_) {}
         }, 1200);
@@ -372,7 +474,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!resp.ok) {
                 setBadge('PENDIENTE DE VERIFICACIÓN');
-                showFeedback('error', data.errors?.receipt_image?.[0] || data.message || 'El código no coincide');
+                syncAttemptUI(data);
+                if (data.attempts_exhausted) {
+                    showFeedback('error', data.message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.');
+                    return;
+                }
+                showFeedback('error', data.errors?.receipt_image?.[0] || data.message || 'No se pudo procesar el comprobante.');
                 setControlsEnabled(true);
                 return;
             }
@@ -383,11 +490,12 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             if (data.verified || data.status === 'VERIFICADO' || data.outcome === 'verified') {
+                syncAttemptUI(data);
                 showSuccessState(data);
                 return;
             }
 
-            showPendingRetryOutcome(data.outcome || (data.connection_error ? 'api_error' : 'mismatch'), data.message);
+            showPendingRetryOutcome(data.outcome || (data.connection_error ? 'api_error' : 'mismatch'), data.message, data);
         } catch (_) {
             setBadge('PENDIENTE DE VERIFICACIÓN');
             showFeedback('warning', 'No se pudo consultar Binance. Inténtalo nuevamente');

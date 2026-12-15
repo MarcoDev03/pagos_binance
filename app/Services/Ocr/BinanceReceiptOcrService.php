@@ -61,7 +61,7 @@ class BinanceReceiptOcrService
             'languages' => $languages,
             'message' => $available
                 ? 'Tesseract OCR operativo (' . implode(', ', $languages) . ').'
-                : 'No se encontró el ejecutable tesseract.exe en el sistema.',
+                : 'No se encontró un ejecutable compatible de Tesseract OCR en el proyecto ni en el sistema.',
         ];
     }
 
@@ -83,7 +83,7 @@ class BinanceReceiptOcrService
         $executable = $this->resolveExecutable();
         if ($executable === null) {
             throw new \RuntimeException(
-                'Tesseract OCR no está instalado o no es accesible en el sistema. Configura TESSERACT_PATH en .env o instala Tesseract-OCR.'
+                'Tesseract OCR no está disponible o no es ejecutable en este entorno (' . PHP_OS_FAMILY . '). Configura TESSERACT_PATH en .env o instala tesseract-ocr.'
             );
         }
 
@@ -295,37 +295,130 @@ class BinanceReceiptOcrService
 
     private function resolveExecutable(): ?string
     {
-        $candidates = array_filter([
-            config('ocr.executable'),
-            'C:\\Program Files\\Tesseract-OCR\\tesseract.exe',
-            'C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe',
-            getenv('LOCALAPPDATA') ? getenv('LOCALAPPDATA') . '\\Programs\\Tesseract-OCR\\tesseract.exe' : null,
-        ]);
+        $osFamily = PHP_OS_FAMILY;
+        $explicit = config('ocr.executable');
+        if (is_string($explicit) && trim($explicit) !== '') {
+            $explicit = trim($explicit);
+            if ($this->isValidExecutable($explicit, $osFamily)) {
+                return $explicit;
+            }
+        }
 
-        foreach ($candidates as $candidate) {
-            if (is_string($candidate) && is_file($candidate)) {
+        foreach ($this->bundledExecutableCandidates($osFamily) as $candidate) {
+            if (is_string($candidate) && $this->isValidExecutable($candidate, $osFamily)) {
                 return $candidate;
             }
         }
 
-        // Comprobar si está disponible directamente en PATH (por ej. Linux/Mac/Windows PATH)
-        $whichCmd = DIRECTORY_SEPARATOR === '\\' ? 'where tesseract 2>nul' : 'which tesseract 2>/dev/null';
+        $whichCmd = $osFamily === 'Windows' ? 'where tesseract 2>nul' : 'which tesseract 2>/dev/null';
         $found = @shell_exec($whichCmd);
         if (is_string($found) && trim($found) !== '') {
             $firstLine = trim(explode("\n", $found)[0]);
-            if ($firstLine !== '' && is_file($firstLine)) {
+            if ($firstLine !== '' && $this->isValidExecutable($firstLine, $osFamily)) {
                 return $firstLine;
+            }
+        }
+
+        $systemCandidates = $osFamily === 'Windows'
+            ? [
+                'C:\\Program Files\\Tesseract-OCR\\tesseract.exe',
+                'C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe',
+                getenv('LOCALAPPDATA') ? getenv('LOCALAPPDATA') . '\\Programs\\Tesseract-OCR\\tesseract.exe' : null,
+            ]
+            : [
+                '/usr/bin/tesseract',
+                '/usr/local/bin/tesseract',
+                '/opt/homebrew/bin/tesseract',
+            ];
+
+        foreach (array_filter($systemCandidates) as $candidate) {
+            if (is_string($candidate) && $this->isValidExecutable($candidate, $osFamily)) {
+                return $candidate;
             }
         }
 
         return null;
     }
 
+    /**
+     * @return array<int, string>
+     */
+    private function bundledExecutableCandidates(string $osFamily): array
+    {
+        $arch = strtolower(php_uname('m'));
+
+        if ($osFamily === 'Windows') {
+            return array_values(array_filter([
+                config('ocr.executables.windows_x64'),
+                base_path('bin/tesseract/windows-x64/tesseract.exe'),
+            ], 'is_string'));
+        }
+
+        if ($osFamily === 'Linux') {
+            if (str_contains($arch, 'aarch64') || str_contains($arch, 'arm64')) {
+                return array_values(array_filter([
+                    config('ocr.executables.linux_arm64'),
+                    base_path('bin/tesseract/linux-arm64/tesseract'),
+                ], 'is_string'));
+            }
+
+            if (str_contains($arch, 'x86_64') || str_contains($arch, 'amd64')) {
+                return array_values(array_filter([
+                    config('ocr.executables.linux_x64'),
+                    base_path('bin/tesseract/linux-x86_64/tesseract'),
+                ], 'is_string'));
+            }
+
+            return [];
+        }
+
+        if ($osFamily === 'Darwin') {
+            return array_values(array_filter([
+                config('ocr.executables.darwin'),
+                base_path('bin/tesseract/macos/tesseract'),
+            ], 'is_string'));
+        }
+
+        return [];
+    }
+
+    private function isValidExecutable(string $path, string $osFamily): bool
+    {
+        if (! is_file($path)) {
+            return false;
+        }
+
+        if ($osFamily !== 'Windows') {
+            if (str_ends_with(strtolower($path), '.exe')) {
+                return false;
+            }
+            if (! is_executable($path)) {
+                @chmod($path, 0755);
+            }
+
+            return is_executable($path);
+        }
+
+        return true;
+    }
+
     private function resolveTessdataDir(): ?string
     {
-        $configured = config('ocr.tessdata_dir');
-        if (is_string($configured) && is_dir($configured) && is_file($configured . DIRECTORY_SEPARATOR . 'spa.traineddata')) {
-            return $configured;
+        $candidates = array_values(array_unique(array_filter([
+            config('ocr.tessdata_dir'),
+            storage_path('app/tessdata'),
+        ], 'is_string')));
+
+        foreach ($candidates as $dir) {
+            if (
+                is_dir($dir)
+                && (
+                    is_file($dir . DIRECTORY_SEPARATOR . 'spa.traineddata')
+                    || is_file($dir . DIRECTORY_SEPARATOR . 'eng.traineddata')
+                )
+            ) {
+                return $dir;
+            }
         }
 
         return null;

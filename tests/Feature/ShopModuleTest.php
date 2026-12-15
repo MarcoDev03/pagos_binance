@@ -183,20 +183,47 @@ class ShopModuleTest extends TestCase
 
         PaymentSetting::current()->update(['binance_pay_id' => '1299657204']);
 
-        // Checkout ignorando cualquier campo de precio/total manipulado desde cliente
+        // Checkout SIN enviar comprobante NO debe crear ningún pedido y conserva el carrito intacto
         $resp = $this->actingAs($this->customer)->postJson(route('compras.checkout'), [
             'total_usdt' => '0.01',
             'price' => '0.01',
         ]);
 
         $resp->assertOk()
+            ->assertJsonPath('order.id', null)
             ->assertJsonPath('order.total_usdt', '4')
-            ->assertJsonPath('order.status', Order::STATUS_PENDIENTE_PAGO)
+            ->assertJsonPath('order.status', 'SIN REGISTRAR')
+            ->assertJsonPath('order.submit_url', route('compras.checkout.verify'))
             ->assertJsonPath('payment_config.binance_pay_id', '1299657204');
 
+        $this->assertSame(0, Order::query()->count());
+
+        $this->actingAs($this->customer)->get(route('compras.index'))
+            ->assertOk()
+            ->assertSee('binancePayIdDisplay')
+            ->assertDontSee('binancePayIdCopyInput');
+
+        // Al enviar comprobante y pulsar Verificar, recién se crea el pedido (3 ítems = 4 USDT)
+        $token = (string) $resp->json('order.checkout_token');
+        $verifyCreateResp = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $token,
+            'receipt_image' => $this->createReceiptUploadedFile('469211826325422001', '4 USDT'),
+        ], ['Accept' => 'application/json'])->assertOk();
+
         $order = Order::query()->firstOrFail();
+        $this->assertSame($order->id, $verifyCreateResp->json('order_id'));
         $this->assertSame('4.00000000', $order->total_usdt);
         $this->assertSame(3, $order->items()->count());
+        $this->assertSame('No verificado', $order->paymentStatusLabel());
+
+        // Opción B muestra el ID de Binance como texto fijo de solo lectura con botón copiar (sin <input> ni <textarea>)
+        $this->actingAs($this->customer)->get(route('compras.orders.show', $order))
+            ->assertOk()
+            ->assertSee('<span id="detailPayId"', false)
+            ->assertSee('1299657204')
+            ->assertSee('btnCopyDetailPayId')
+            ->assertDontSee('binancePayIdCopyInput')
+            ->assertDontSee('<input type="text" id="detailPayId"', false);
 
         // Otro cliente NO puede ver ni verificar el pedido ajeno
         $this->actingAs($this->otherCustomer)->get(route('compras.orders.show', $order))->assertForbidden();
@@ -244,12 +271,13 @@ class ShopModuleTest extends TestCase
             ], 200),
         ]);
 
-        // Pedido 1 (1 USDT) -> sube comprobante con Order ID 469211826325422001 (CASO C)
+        // Pedido 1 (1 USDT) -> abre checkout (0 pedidos), luego sube comprobante 469211826325422001 (CASO C)
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => 1]);
-        $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-        $order1 = Order::query()->latest('id')->firstOrFail();
+        $co1 = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+        $this->assertSame(0, Order::query()->count());
 
-        $this->actingAs($this->customer)->post(route('compras.orders.verify', $order1), [
+        $resp1 = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $co1->json('order.checkout_token'),
             'receipt_image' => $this->createReceiptUploadedFile('469211826325422001', '1 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
@@ -257,33 +285,35 @@ class ShopModuleTest extends TestCase
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_VERIFIED)
             ->assertJsonPath('status', Order::STATUS_VERIFICADO)
             ->assertJsonPath('message', 'Pago verificado correctamente');
+        $order1 = Order::query()->findOrFail($resp1->json('order_id'));
 
         // Pedido 2 (1 USDT) -> sube comprobante con Order ID 469211826325422099 (CASO C)
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => 1]);
-        $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-        $order2 = Order::query()->latest('id')->firstOrFail();
-
-        $this->actingAs($this->customer)->post(route('compras.orders.verify', $order2), [
+        $co2 = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+        $resp2 = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $co2->json('order.checkout_token'),
             'receipt_image' => $this->createReceiptUploadedFile('469211826325422099', '1 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
             ->assertJsonPath('verified', true)
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_VERIFIED)
             ->assertJsonPath('status', Order::STATUS_VERIFICADO);
+        $order2 = Order::query()->findOrFail($resp2->json('order_id'));
 
         // Pedido 3 (1 USDT) -> intenta reutilizar 469211826325422001 (CASO B: El código no coincide, sin confirmar)
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => 1]);
-        $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-        $order3 = Order::query()->latest('id')->firstOrFail();
-
-        $this->actingAs($this->customer)->post(route('compras.orders.verify', $order3), [
+        $co3 = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+        $resp3 = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $co3->json('order.checkout_token'),
             'receipt_image' => $this->createReceiptUploadedFile('469211826325422001', '1 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
             ->assertJsonPath('verified', false)
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_MISMATCH)
             ->assertJsonPath('status', Order::STATUS_PENDIENTE_VERIFICACION)
-            ->assertJsonPath('message', 'El código no coincide');
+            ->assertJsonPath('message', 'Verificación no exitosa. Te quedan 2 intentos.')
+            ->assertJsonPath('outcome_message', 'El código no coincide');
+        $order3 = Order::query()->findOrFail($resp3->json('order_id'));
 
         // Pedido 1 y Pedido 2 confirmados como VERIFICADO
         $this->assertSame(Order::STATUS_VERIFICADO, $order1->fresh()->status);
@@ -349,17 +379,22 @@ class ShopModuleTest extends TestCase
         ]);
 
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => 1]);
-        $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-        $order = Order::query()->latest('id')->firstOrFail();
+        $co = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+        $this->assertSame(0, Order::query()->count());
 
-        $resp = $this->actingAs($this->customer)->post(route('compras.orders.verify', $order), [
+        $resp = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $co->json('order.checkout_token'),
             'receipt_image' => $this->createReceiptUploadedFile('469211826300000001', '1 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
             ->assertJsonPath('verified', false)
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_NO_PAYMENTS)
             ->assertJsonPath('status', Order::STATUS_PENDIENTE_VERIFICACION)
-            ->assertJsonPath('message', 'No se recibió ningún pago');
+            ->assertJsonPath('message', 'Verificación no exitosa. Te quedan 2 intentos.')
+            ->assertJsonPath('outcome_message', 'No se recibió ningún pago');
+
+        $order = Order::query()->findOrFail($resp->json('order_id'));
+        $this->assertSame('No confirmado (Sin pago)', $order->fresh()->paymentStatusLabel());
 
         $this->assertArrayNotHasKey('failure_reason', $resp->json());
         $this->assertSame(Order::STATUS_PENDIENTE_VERIFICACION, $order->fresh()->status);
@@ -465,11 +500,12 @@ class ShopModuleTest extends TestCase
 
         $submitOrder = function (int $qty, string $orderId, string $amountText = '1 USDT') use ($product): array {
             $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => $qty]);
-            $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-            $order = Order::query()->latest('id')->firstOrFail();
-            $resp = $this->actingAs($this->customer)->post(route('compras.orders.verify', $order), [
+            $co = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+            $resp = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+                'checkout_token' => $co->json('order.checkout_token'),
                 'receipt_image' => $this->createReceiptUploadedFile($orderId, $amountText),
             ], ['Accept' => 'application/json'])->assertOk();
+            $order = Order::query()->findOrFail($resp->json('order_id'));
 
             return [$order, $resp];
         };
@@ -485,7 +521,8 @@ class ShopModuleTest extends TestCase
         $wrongCodeResp
             ->assertJsonPath('verified', false)
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_MISMATCH)
-            ->assertJsonPath('message', 'El código no coincide');
+            ->assertJsonPath('message', 'Verificación no exitosa. Te quedan 2 intentos.')
+            ->assertJsonPath('outcome_message', 'El código no coincide');
         $this->assertArrayNotHasKey('failure_reason', $wrongCodeResp->json());
 
         foreach ([$orderWrongCode, $orderWrongAmount, $orderWrongCurrency, $orderWrongReceiver, $orderOutbound, $orderNotCompleted] as $ord) {
@@ -548,10 +585,11 @@ class ShopModuleTest extends TestCase
         ]);
 
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $product->id, 'quantity' => 1]);
-        $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
-        $order = Order::query()->latest('id')->firstOrFail();
+        $co = $this->actingAs($this->customer)->postJson(route('compras.checkout'))->assertOk();
+        $this->assertSame(0, Order::query()->count());
 
-        $this->actingAs($this->customer)->post(route('compras.orders.verify', $order), [
+        $respFail = $this->actingAs($this->customer)->post(route('compras.checkout.verify'), [
+            'checkout_token' => $co->json('order.checkout_token'),
             'receipt_image' => $this->createReceiptUploadedFile('469211826325422999', '1 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
@@ -559,8 +597,10 @@ class ShopModuleTest extends TestCase
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_API_ERROR)
             ->assertJsonPath('connection_error', true)
             ->assertJsonPath('status', Order::STATUS_PENDIENTE_VERIFICACION)
-            ->assertJsonPath('message', 'No se pudo consultar Binance. Inténtalo nuevamente');
+            ->assertJsonPath('message', 'Verificación no exitosa. Te quedan 2 intentos.')
+            ->assertJsonPath('outcome_message', 'No se pudo consultar Binance. Inténtalo nuevamente');
 
+        $order = Order::query()->findOrFail($respFail->json('order_id'));
         $this->assertSame(Order::STATUS_PENDIENTE_VERIFICACION, $order->fresh()->status);
 
         // El fallo se registra en sync_logs como failed, nunca como success

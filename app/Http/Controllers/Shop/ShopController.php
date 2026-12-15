@@ -20,11 +20,13 @@ use App\Services\Ocr\BinanceReceiptOcrService;
 use App\Services\Ocr\BinanceReceiptParser;
 use App\Services\Shop\CartService;
 use App\Services\Shop\OrderPaymentVerificationService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
@@ -172,66 +174,40 @@ class ShopController extends Controller
             return redirect()->route('compras.index')->with('error', $message);
         }
 
-        $sellerConnection = $this->resolveSellerConnection($sellerId);
-
-        $order = DB::transaction(function () use ($request, $summary, $sellerId, $sellerConnection): Order {
-            $order = Order::query()->create([
-                'order_number' => 'ORD-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
-                'user_id' => $request->user()->id,
-                'seller_id' => $sellerId,
-                'binance_connection_id' => $sellerConnection?->id,
-                'total_usdt' => $summary['total_usdt'],
-                'currency' => 'USDT',
-                'status' => Order::STATUS_PENDIENTE_PAGO,
-            ]);
-
-            foreach ($summary['items'] as $row) {
-                OrderItem::query()->create([
-                    'order_id' => $order->id,
-                    'product_id' => $row['product']->id,
-                    'product_name' => $row['product']->name,
-                    'unit_price_usdt' => $row['unit_price'],
-                    'quantity' => $row['quantity'],
-                    'subtotal_usdt' => $row['subtotal'],
-                ]);
-            }
-
-            return $order->load('items');
-        });
-
-        $this->cartService->clear();
-
-        SystemLog::record(
-            'create_order',
-            'shop',
-            "Pedido creado {$order->order_number} por ".number_format((float) $order->total_usdt, 2).' USDT.',
-            $request
-        );
+        // NO crear el pedido aún: solo preparar la sesión previa para el modal de pago.
+        // El pedido se registrará únicamente cuando el cliente suba el comprobante y pulse Verificar.
+        $checkoutToken = (string) Str::uuid();
+        Session::put('shop_checkout_session', [
+            'token' => $checkoutToken,
+            'started_at' => now()->toIso8601String(),
+            'seller_id' => $sellerId,
+        ]);
 
         $displayPayId = $paymentSetting?->binance_pay_id ?: $paymentSetting?->binance_uid;
 
         if ($request->expectsJson()) {
             return response()->json([
                 'order' => [
-                    'id' => $order->id,
-                    'order_number' => $order->order_number,
-                    'total_usdt' => rtrim(rtrim((string) $order->total_usdt, '0'), '.') ?: '0',
-                    'total_usdt_raw' => $order->total_usdt,
-                    'status' => $order->status,
-                    'submit_url' => route('compras.orders.verify', $order),
-                    'status_url' => route('compras.orders.status', $order),
-                    'detail_url' => route('compras.orders.show', $order),
-                    'items' => $order->items->map(fn (OrderItem $i) => [
-                        'product_name' => $i->product_name,
-                        'quantity' => $i->quantity,
-                        'unit_price_usdt' => rtrim(rtrim((string) $i->unit_price_usdt, '0'), '.') ?: '0',
-                        'subtotal_usdt' => rtrim(rtrim((string) $i->subtotal_usdt, '0'), '.') ?: '0',
+                    'id' => null,
+                    'order_number' => 'Por confirmar al verificar',
+                    'checkout_token' => $checkoutToken,
+                    'total_usdt' => rtrim(rtrim((string) $summary['total_usdt'], '0'), '.') ?: '0',
+                    'total_usdt_raw' => $summary['total_usdt'],
+                    'status' => 'SIN REGISTRAR',
+                    'submit_url' => route('compras.checkout.verify'),
+                    'status_url' => null,
+                    'detail_url' => null,
+                    'items' => collect($summary['items'])->map(fn (array $row) => [
+                        'product_name' => $row['product']->name,
+                        'quantity' => $row['quantity'],
+                        'unit_price_usdt' => rtrim(rtrim((string) $row['unit_price'], '0'), '.') ?: '0',
+                        'subtotal_usdt' => rtrim(rtrim((string) $row['subtotal'], '0'), '.') ?: '0',
                     ])->values()->all(),
                 ],
                 'payment_config' => [
                     'has_qr' => (bool) $paymentSetting?->hasQrImage(),
                     'qr_url' => $paymentSetting?->hasQrImage()
-                        ? route('compras.qr-image', ['order' => $order->id, 'v' => $paymentSetting->updated_at?->timestamp ?? 1])
+                        ? route('compras.qr-image', ['v' => $paymentSetting->updated_at?->timestamp ?? 1])
                         : null,
                     'has_pay_id' => ! empty($displayPayId),
                     'binance_pay_id' => $displayPayId,
@@ -242,8 +218,175 @@ class ShopController extends Controller
         }
 
         return redirect()
-            ->route('compras.orders.show', $order)
-            ->with('success', "Pedido {$order->order_number} generado. Realiza el pago y sube la captura de tu comprobante.");
+            ->route('compras.index')
+            ->with('info', 'Revisa los datos de pago, realiza la transferencia y sube la captura del comprobante para confirmar tu pedido.');
+    }
+
+    public function verifyCheckoutReceipt(SubmitPaymentCodeRequest $request): JsonResponse|RedirectResponse
+    {
+        $user = $request->user();
+        $file = $request->file('receipt_image');
+        $realPath = $file?->getRealPath();
+        $imageInfo = ($realPath && is_file($realPath)) ? @getimagesize($realPath) : false;
+
+        if ($imageInfo === false || empty($imageInfo[0]) || empty($imageInfo[1])) {
+            $invalidImgMsg = 'El archivo seleccionado no es una imagen válida o está dañado.';
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => $invalidImgMsg,
+                    'errors' => ['receipt_image' => [$invalidImgMsg]],
+                ], 422);
+            }
+
+            return redirect()->route('compras.index')->withErrors(['receipt_image' => $invalidImgMsg]);
+        }
+
+        $checkoutLock = Cache::lock("shop_checkout_verify_{$user->id}", 45);
+        if (! $checkoutLock->get()) {
+            $busyMsg = 'Ya hay una verificación en proceso para tu compra. Espera un momento.';
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'verified' => false,
+                    'busy' => true,
+                    'message' => $busyMsg,
+                ], 409);
+            }
+
+            return redirect()->route('compras.index')->with('info', $busyMsg);
+        }
+
+        try {
+            $sessionCheckout = Session::get('shop_checkout_session', []);
+            $checkoutToken = trim((string) ($request->input('checkout_token') ?: ($sessionCheckout['token'] ?? '')));
+            $windowAnchor = null;
+            if (! empty($sessionCheckout['started_at'])) {
+                try {
+                    $parsedStart = Carbon::parse((string) $sessionCheckout['started_at']);
+                    $minAllowed = now()->subMinutes(60);
+                    $windowAnchor = $parsedStart->lt($minAllowed) ? $minAllowed : $parsedStart;
+                } catch (Throwable) {
+                    $windowAnchor = null;
+                }
+            }
+
+            $existingOrder = null;
+            if ($checkoutToken !== '') {
+                $mappedOrderId = Session::get("shop_checkout_orders.{$checkoutToken}");
+                if ($mappedOrderId) {
+                    $existingOrder = Order::query()
+                        ->whereKey((int) $mappedOrderId)
+                        ->where('user_id', $user->id)
+                        ->first();
+                }
+            }
+
+            if ($existingOrder) {
+                $existingOrderLock = Cache::lock("order_verify_{$existingOrder->id}", 45);
+                if (! $existingOrderLock->get()) {
+                    $busyMsg = 'Ya hay una verificación en proceso para este pedido. Espera un momento.';
+                    if ($request->expectsJson()) {
+                        $freshBusy = $existingOrder->fresh() ?? $existingOrder;
+                        return $this->verificationJsonResponse($freshBusy, [
+                            'verified' => false,
+                            'busy' => true,
+                            'status' => $freshBusy->status,
+                            'message' => $busyMsg,
+                        ], 409);
+                    }
+
+                    return redirect()->route('compras.orders.show', $existingOrder)->with('info', $busyMsg);
+                }
+
+                try {
+                    return $this->processReceiptVerificationForOrder($request, $existingOrder, $windowAnchor);
+                } finally {
+                    $existingOrderLock->release();
+                }
+            }
+
+            $summary = $this->cartService->summary();
+            if (empty($summary['items']) || bccomp($summary['total_usdt'], '0', 8) <= 0) {
+                $emptyMsg = 'Tu carrito está vacío. Agrega al menos un producto antes de verificar tu compra.';
+                if ($request->expectsJson()) {
+                    return response()->json(['message' => $emptyMsg], 422);
+                }
+
+                return redirect()->route('compras.index')->with('error', $emptyMsg);
+            }
+
+            $sellerIds = collect($summary['items'])
+                ->map(fn (array $row) => $row['product']->resolveSellerId())
+                ->filter()
+                ->unique()
+                ->values();
+
+            if ($sellerIds->count() > 1) {
+                $mixedMsg = 'Tu carrito mezcla productos de distintos vendedores. Por favor realiza compras separadas por vendedor.';
+                if ($request->expectsJson()) {
+                    return response()->json(['message' => $mixedMsg], 422);
+                }
+
+                return redirect()->route('compras.index')->with('error', $mixedMsg);
+            }
+
+            $sellerId = $sellerIds->first();
+            $paymentSetting = $this->resolvePaymentSettingForSeller($sellerId);
+            if ($paymentSetting && ! $paymentSetting->is_active) {
+                $disabledMsg = 'El método de pago Binance se encuentra deshabilitado temporalmente.';
+                if ($request->expectsJson()) {
+                    return response()->json(['message' => $disabledMsg], 422);
+                }
+
+                return redirect()->route('compras.index')->with('error', $disabledMsg);
+            }
+
+            $sellerConnection = $this->resolveSellerConnection($sellerId);
+
+            // Momento exacto de creación del pedido: únicamente al subir comprobante y pulsar Verificar
+            $order = DB::transaction(function () use ($user, $summary, $sellerId, $sellerConnection): Order {
+                $order = Order::query()->create([
+                    'order_number' => 'ORD-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                    'user_id' => $user->id,
+                    'seller_id' => $sellerId,
+                    'binance_connection_id' => $sellerConnection?->id,
+                    'total_usdt' => $summary['total_usdt'],
+                    'currency' => 'USDT',
+                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
+                    'verification_attempts' => 0,
+                    'max_verification_attempts' => Order::MAX_VERIFICATION_ATTEMPTS,
+                ]);
+
+                foreach ($summary['items'] as $row) {
+                    OrderItem::query()->create([
+                        'order_id' => $order->id,
+                        'product_id' => $row['product']->id,
+                        'product_name' => $row['product']->name,
+                        'unit_price_usdt' => $row['unit_price'],
+                        'quantity' => $row['quantity'],
+                        'subtotal_usdt' => $row['subtotal'],
+                    ]);
+                }
+
+                return $order->load('items');
+            });
+
+            $this->cartService->clear();
+
+            if ($checkoutToken !== '') {
+                Session::put("shop_checkout_orders.{$checkoutToken}", $order->id);
+            }
+
+            SystemLog::record(
+                'create_order',
+                'shop',
+                "Pedido registrado {$order->order_number} al enviar comprobante por ".number_format((float) $order->total_usdt, 2).' USDT.',
+                $request
+            );
+
+            return $this->processReceiptVerificationForOrder($request, $order, $windowAnchor);
+        } finally {
+            $checkoutLock->release();
+        }
     }
 
     public function submitVerification(SubmitPaymentCodeRequest $request, Order $order): JsonResponse|RedirectResponse
@@ -268,35 +411,87 @@ class ShopController extends Controller
         }
 
         try {
-            $freshState = $order->fresh();
-            if ($freshState && $freshState->isPaid()) {
-                $msg = 'Este pedido ya se encuentra VERIFICADO y no puede modificarse.';
-                if ($request->expectsJson()) {
-                    return response()->json([
-                        'verified' => true,
-                        'status' => Order::STATUS_VERIFICADO,
-                        'message' => $msg,
-                    ], 422);
-                }
+            return $this->processReceiptVerificationForOrder($request, $order);
+        } finally {
+            $orderLock->release();
+        }
+    }
 
-                return redirect()->route('compras.orders.show', $order)->with('info', $msg);
+    private function processReceiptVerificationForOrder(
+        SubmitPaymentCodeRequest $request,
+        Order $order,
+        ?Carbon $windowAnchor = null
+    ): JsonResponse|RedirectResponse {
+        $freshState = $order->fresh();
+        if ($freshState && $freshState->isPaid()) {
+            return $this->alreadyPaidResponse($request, $freshState);
+        }
+
+        if ($freshState && $freshState->hasExhaustedVerificationAttempts()) {
+            return $this->attemptsExhaustedResponse($request, $freshState);
+        }
+
+        $file = $request->file('receipt_image');
+        $realPath = $file?->getRealPath();
+        $imageInfo = ($realPath && is_file($realPath)) ? @getimagesize($realPath) : false;
+        if ($imageInfo === false || empty($imageInfo[0]) || empty($imageInfo[1])) {
+            $invalidImgMsg = 'El archivo seleccionado no es una imagen válida o está dañado.';
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => $invalidImgMsg,
+                    'errors' => ['receipt_image' => [$invalidImgMsg]],
+                ], 422);
             }
 
-            $file = $request->file('receipt_image');
-            $realPath = $file?->getRealPath();
-            $imageInfo = ($realPath && is_file($realPath)) ? @getimagesize($realPath) : false;
-            if ($imageInfo === false || empty($imageInfo[0]) || empty($imageInfo[1])) {
-                $invalidImgMsg = 'El archivo seleccionado no es una imagen válida o está dañado.';
-                if ($request->expectsJson()) {
-                    return response()->json([
-                        'message' => $invalidImgMsg,
-                        'errors' => ['receipt_image' => [$invalidImgMsg]],
-                    ], 422);
-                }
+            return redirect()->route('compras.orders.show', $order)->withErrors(['receipt_image' => $invalidImgMsg]);
+        }
 
-                return redirect()->route('compras.orders.show', $order)->withErrors(['receipt_image' => $invalidImgMsg]);
+        // Reserva atómica en base de datos con bloqueo de fila (SELECT ... FOR UPDATE)
+        // para impedir que solicitudes simultáneas superen el máximo de 3 intentos.
+        $reservation = DB::transaction(function () use ($order): array {
+            /** @var Order $lockedOrder */
+            $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedOrder->isPaid()) {
+                return ['state' => 'already_paid', 'order' => $lockedOrder];
             }
 
+            $maxAttempts = $lockedOrder->maxVerificationAttempts();
+            $currentAttempts = $lockedOrder->verificationAttemptsUsed();
+
+            if ($currentAttempts >= $maxAttempts) {
+                return ['state' => 'exhausted', 'order' => $lockedOrder];
+            }
+
+            $nextAttempt = $currentAttempts + 1;
+            $lockedOrder->update([
+                'verification_attempts' => $nextAttempt,
+                'max_verification_attempts' => $maxAttempts,
+                'status' => Order::STATUS_VERIFICANDO,
+                'verification_notes' => 'Verificando comprobante OCR directamente contra Binance...',
+            ]);
+
+            return [
+                'state' => 'reserved',
+                'attempt_number' => $nextAttempt,
+                'max_attempts' => $maxAttempts,
+                'order' => $lockedOrder->fresh(),
+            ];
+        });
+
+        if ($reservation['state'] === 'already_paid') {
+            return $this->alreadyPaidResponse($request, $reservation['order']);
+        }
+
+        if ($reservation['state'] === 'exhausted') {
+            return $this->attemptsExhaustedResponse($request, $reservation['order']);
+        }
+
+        $attemptNumber = (int) $reservation['attempt_number'];
+        $maxAttempts = (int) $reservation['max_attempts'];
+        $order = $reservation['order'];
+
+        try {
             // Almacenar la captura original en disco PRIVADO vinculada únicamente a esta solicitud de verificación
             $extension = strtolower($file->getClientOriginalExtension() ?: 'png');
             $storedFilename = "receipt_order_{$order->id}_" . now()->format('YmdHis') . '_' . Str::random(10) . ".{$extension}";
@@ -329,16 +524,12 @@ class ShopController extends Controller
                     ? 'Error OCR procesando la captura: ' . mb_substr($ocrExceptionMessage, 0, 500)
                     : 'El OCR no logró identificar un ID de orden legible en el comprobante.';
 
-                DB::transaction(function () use ($request, $order, $receiptPath, $originalName, $ocrRawText, $ocrFields, $reason): void {
+                DB::transaction(function () use ($request, $order, $receiptPath, $originalName, $ocrRawText, $ocrFields, $reason, $attemptNumber): void {
                     /** @var Order $lockedOrder */
                     $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
                     if ($lockedOrder->isPaid()) {
                         return;
                     }
-
-                    $attemptNumber = PaymentVerificationRequest::query()
-                        ->where('order_id', $lockedOrder->id)
-                        ->count() + 1;
 
                     PaymentVerificationRequest::query()->create([
                         'order_id' => $lockedOrder->id,
@@ -363,27 +554,28 @@ class ShopController extends Controller
                     ]);
                 });
 
-                $userMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_UNIDENTIFIED);
+                $freshOrder = $order->fresh() ?? $order;
+                $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_UNIDENTIFIED);
+                $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
+
                 if ($request->expectsJson()) {
-                    return response()->json([
+                    return $this->verificationJsonResponse($freshOrder, [
                         'verified' => false,
                         'outcome' => PaymentVerificationRequest::OUTCOME_UNIDENTIFIED,
                         'connection_error' => false,
-                        'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                        'order_number' => $order->order_number,
-                        'message' => $userMsg,
-                        'detail_url' => route('compras.orders.show', $order),
-                        'status_url' => route('compras.orders.status', $order),
+                        'status' => $freshOrder->status,
+                        'message' => $attemptMsg,
+                        'outcome_message' => $outcomeMsg,
                     ]);
                 }
 
-                return redirect()->route('compras.orders.show', $order)->with('error', $userMsg);
+                return redirect()->route('compras.orders.show', $freshOrder)->with('error', $attemptMsg);
             }
 
             /** @var PaymentVerificationRequest|null $verificationRequest */
             $verificationRequest = null;
 
-            DB::transaction(function () use ($request, $order, $ocrOrderId, $receiptPath, $originalName, $ocrRawText, $ocrFields, &$verificationRequest): void {
+            DB::transaction(function () use ($request, $order, $ocrOrderId, $receiptPath, $originalName, $ocrRawText, $ocrFields, $attemptNumber, &$verificationRequest): void {
                 /** @var Order $lockedOrder */
                 $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
 
@@ -399,10 +591,6 @@ class ShopController extends Controller
                         'failure_reason' => 'Reemplazada por un nuevo comprobante enviado por el usuario.',
                         'checked_at' => now(),
                     ]);
-
-                $attemptNumber = PaymentVerificationRequest::query()
-                    ->where('order_id', $lockedOrder->id)
-                    ->count() + 1;
 
                 $lockedOrder->update([
                     'status' => Order::STATUS_VERIFICANDO,
@@ -424,17 +612,10 @@ class ShopController extends Controller
                 ]);
             });
 
-            if (! $verificationRequest) {
-                $msg = 'Este pedido ya se encuentra VERIFICADO.';
-                if ($request->expectsJson()) {
-                    return response()->json([
-                        'verified' => true,
-                        'status' => Order::STATUS_VERIFICADO,
-                        'message' => $msg,
-                    ], 422);
-                }
+            $order->refresh();
 
-                return redirect()->route('compras.orders.show', $order)->with('info', $msg);
+            if (! $verificationRequest) {
+                return $this->alreadyPaidResponse($request, $order);
             }
 
             SystemLog::record(
@@ -462,27 +643,28 @@ class ShopController extends Controller
                     'checked_at' => now(),
                 ]);
 
-                $apiErrMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $freshOrder = $order->fresh() ?? $order;
+                $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
+
                 if ($request->expectsJson()) {
-                    return response()->json([
+                    return $this->verificationJsonResponse($freshOrder, [
                         'verified' => false,
                         'outcome' => PaymentVerificationRequest::OUTCOME_API_ERROR,
                         'connection_error' => true,
-                        'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                        'order_number' => $order->order_number,
-                        'message' => $apiErrMsg,
-                        'detail_url' => route('compras.orders.show', $order),
-                        'status_url' => route('compras.orders.status', $order),
+                        'status' => $freshOrder->status,
+                        'message' => $attemptMsg,
+                        'outcome_message' => $outcomeMsg,
                     ]);
                 }
 
-                return redirect()->route('compras.orders.show', $order)->with('error', $apiErrMsg);
+                return redirect()->route('compras.orders.show', $freshOrder)->with('error', $attemptMsg);
             }
 
-            // Consultar en vivo Binance desde la creación del pedido (-5 min de margen) hasta ahora
-            $syncStart = $order->created_at
-                ? $order->created_at->copy()->subMinutes(5)
-                : now()->subMinutes(15);
+            // Consultar en vivo Binance considerando el inicio del intento de pago o hasta 30 min previos al pedido
+            $syncStart = $windowAnchor
+                ? $windowAnchor->copy()->subMinutes(5)
+                : ($order->created_at ? $order->created_at->copy()->subMinutes(30) : now()->subMinutes(30));
             $minStart = now()->subDays(89);
             if ($syncStart->lt($minStart)) {
                 $syncStart = $minStart;
@@ -506,21 +688,22 @@ class ShopController extends Controller
                     'checked_at' => now(),
                 ]);
 
-                $apiErrMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $freshOrder = $order->fresh() ?? $order;
+                $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
+
                 if ($request->expectsJson()) {
-                    return response()->json([
+                    return $this->verificationJsonResponse($freshOrder, [
                         'verified' => false,
                         'outcome' => PaymentVerificationRequest::OUTCOME_API_ERROR,
                         'connection_error' => true,
-                        'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                        'order_number' => $order->order_number,
-                        'message' => $apiErrMsg,
-                        'detail_url' => route('compras.orders.show', $order),
-                        'status_url' => route('compras.orders.status', $order),
+                        'status' => $freshOrder->status,
+                        'message' => $attemptMsg,
+                        'outcome_message' => $outcomeMsg,
                     ]);
                 }
 
-                return redirect()->route('compras.orders.show', $order)->with('error', $apiErrMsg);
+                return redirect()->route('compras.orders.show', $freshOrder)->with('error', $attemptMsg);
             }
 
             // Consultar también depósitos internos (/sapi/v1/capital/deposit/hisrec) si está habilitado
@@ -550,33 +733,104 @@ class ShopController extends Controller
                 $freshRequest = $verificationRequest->fresh();
             }
 
-            $freshOrder = $order->fresh();
-            $outcome = $freshRequest?->verification_outcome ?? ($freshOrder && $freshOrder->isPaid()
+            $freshOrder = $order->fresh() ?? $order;
+            $outcome = $freshRequest?->verification_outcome ?? ($freshOrder->isPaid()
                 ? PaymentVerificationRequest::OUTCOME_VERIFIED
                 : PaymentVerificationRequest::OUTCOME_MISMATCH);
-            $isVerified = $freshOrder && $freshOrder->isPaid();
-            $responseMsg = OrderPaymentVerificationService::customerMessageForOutcome($outcome);
+            $isVerified = $freshOrder->isPaid();
+            $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome($outcome);
+            $responseMsg = $isVerified
+                ? $outcomeMsg
+                : OrderPaymentVerificationService::customerAttemptMessage(
+                    $freshOrder->verificationAttemptsUsed(),
+                    $freshOrder->maxVerificationAttempts()
+                );
 
             if ($request->expectsJson()) {
-                return response()->json([
+                return $this->verificationJsonResponse($freshOrder, [
                     'verified' => $isVerified,
                     'outcome' => $outcome,
                     'connection_error' => $outcome === PaymentVerificationRequest::OUTCOME_API_ERROR,
-                    'status' => $freshOrder?->status ?? Order::STATUS_PENDIENTE_VERIFICACION,
-                    'order_number' => $freshOrder?->order_number ?? $order->order_number,
-                    'verified_at' => $freshOrder?->verified_at?->format('Y-m-d H:i:s'),
+                    'status' => $freshOrder->status,
+                    'verified_at' => $freshOrder->verified_at?->format('Y-m-d H:i:s'),
                     'message' => $responseMsg,
-                    'detail_url' => route('compras.orders.show', $order),
-                    'status_url' => route('compras.orders.status', $order),
+                    'outcome_message' => $outcomeMsg,
                 ]);
             }
 
             return redirect()
-                ->route('compras.orders.show', $order)
+                ->route('compras.orders.show', $freshOrder)
                 ->with($isVerified ? 'success' : 'error', $responseMsg);
-        } finally {
-            $orderLock->release();
+        } catch (Throwable $e) {
+            $current = $order->fresh();
+            if ($current && $current->status === Order::STATUS_VERIFICANDO) {
+                $current->update([
+                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
+                    'verification_notes' => 'Error inesperado durante la verificación del comprobante.',
+                ]);
+            }
+
+            throw $e;
         }
+    }
+
+    private function alreadyPaidResponse(Request $request, Order $order): JsonResponse|RedirectResponse
+    {
+        $msg = 'Este pedido ya se encuentra VERIFICADO y no puede modificarse.';
+        if ($request->expectsJson()) {
+            return $this->verificationJsonResponse($order, [
+                'verified' => true,
+                'status' => $order->status,
+                'message' => $msg,
+            ], 422);
+        }
+
+        return redirect()->route('compras.orders.show', $order)->with('info', $msg);
+    }
+
+    private function attemptsExhaustedResponse(Request $request, Order $order): JsonResponse|RedirectResponse
+    {
+        $msg = OrderPaymentVerificationService::customerAttemptMessage(
+            $order->verificationAttemptsUsed(),
+            $order->maxVerificationAttempts()
+        );
+
+        if ($request->expectsJson()) {
+            return $this->verificationJsonResponse($order, [
+                'verified' => false,
+                'status' => $order->status,
+                'message' => $msg,
+            ], 422);
+        }
+
+        return redirect()->route('compras.orders.show', $order)->with('error', $msg);
+    }
+
+    /**
+     * @return array{attempts_used: int, max_attempts: int, attempts_remaining: int, attempts_exhausted: bool}
+     */
+    private function attemptMetaForOrder(Order $order): array
+    {
+        return [
+            'attempts_used' => $order->verificationAttemptsUsed(),
+            'max_attempts' => $order->maxVerificationAttempts(),
+            'attempts_remaining' => $order->remainingVerificationAttempts(),
+            'attempts_exhausted' => $order->hasExhaustedVerificationAttempts(),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function verificationJsonResponse(Order $order, array $payload, int $status = 200): JsonResponse
+    {
+        return response()->json(array_merge([
+            'order_id' => $order->id,
+            'order_number' => $order->order_number,
+            'submit_url' => route('compras.orders.verify', $order),
+            'detail_url' => route('compras.orders.show', $order),
+            'status_url' => route('compras.orders.status', $order),
+        ], $this->attemptMetaForOrder($order), $payload), $status);
     }
 
     public function orderStatus(Request $request, Order $order): JsonResponse
@@ -587,8 +841,15 @@ class ShopController extends Controller
 
         $order->load('latestVerificationRequest');
         $outcome = $order->latestVerificationRequest?->verification_outcome;
+        $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome($outcome);
+        $message = ($order->isPaid() || $order->verificationAttemptsUsed() === 0)
+            ? $outcomeMsg
+            : OrderPaymentVerificationService::customerAttemptMessage(
+                $order->verificationAttemptsUsed(),
+                $order->maxVerificationAttempts()
+            );
 
-        return response()->json([
+        return response()->json(array_merge([
             'id' => $order->id,
             'order_number' => $order->order_number,
             'status' => $order->status,
@@ -596,9 +857,10 @@ class ShopController extends Controller
             'is_paid' => $order->isPaid(),
             'submitted_transaction_code' => $order->submitted_transaction_code,
             'verified_at' => $order->verified_at?->format('Y-m-d H:i:s'),
-            'message' => OrderPaymentVerificationService::customerMessageForOutcome($outcome),
+            'message' => $message,
+            'outcome_message' => $outcomeMsg,
             'detail_url' => route('compras.orders.show', $order),
-        ]);
+        ], $this->attemptMetaForOrder($order)));
     }
 
     public function myOrders(Request $request): View

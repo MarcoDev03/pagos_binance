@@ -20,12 +20,52 @@ class OrderPaymentVerificationService
     {
         return match ($outcome) {
             PaymentVerificationRequest::OUTCOME_VERIFIED => 'Pago verificado correctamente',
+            PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH => 'El importe recibido no coincide con el total de la compra',
             PaymentVerificationRequest::OUTCOME_UNIDENTIFIED => 'No se pudo identificar el código. Sube otra captura',
             PaymentVerificationRequest::OUTCOME_NO_PAYMENTS => 'No se recibió ningún pago',
             PaymentVerificationRequest::OUTCOME_API_ERROR => 'No se pudo consultar Binance. Inténtalo nuevamente',
             PaymentVerificationRequest::OUTCOME_UNCONFIRMED => 'Pago aún no confirmado',
             default => 'El código no coincide',
         };
+    }
+
+    public static function customerAttemptMessage(
+        int $attemptsUsed,
+        int $maxAttempts = Order::MAX_VERIFICATION_ATTEMPTS
+    ): string {
+        $remaining = max(0, $maxAttempts - $attemptsUsed);
+
+        if ($remaining === 0) {
+            return "Has agotado los {$maxAttempts} intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.";
+        }
+
+        if ($remaining === 1) {
+            return 'Verificación no exitosa. Te queda 1 intento.';
+        }
+
+        return "Verificación no exitosa. Te quedan {$remaining} intentos.";
+    }
+
+    /**
+     * Normaliza un valor numérico a cadena decimal exacta con 8 decimales sin convertir a float.
+     */
+    public static function normalizeDecimal(?string $value, int $scale = 8): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $trimmed = ltrim($trimmed, '+');
+        if (! preg_match('/^-?\d+(?:\.\d+)?$/', $trimmed)) {
+            return null;
+        }
+
+        return bcadd($trimmed, '0', $scale);
     }
 
     /**
@@ -263,8 +303,8 @@ class OrderPaymentVerificationService
             }
 
             $recentThreshold = $order->created_at
-                ? $order->created_at->copy()->subMinutes(5)
-                : now()->subMinutes(15);
+                ? $order->created_at->copy()->subMinutes(30)
+                : now()->subMinutes(30);
 
             // Solo transacciones recibidas (IN) devueltas en esta consulta en vivo y dentro de la ventana del pedido.
             $liveRecentPayOrders = PayOrder::query()
@@ -410,60 +450,130 @@ class OrderPaymentVerificationService
                 );
             }
 
-            // 4. Comprobar moneda (USDT / moneda del pedido) y consistencia con OCR si fue extraída
+            // 4. Comprobar moneda USDT y validación cruzada de los 3 importes (OCR, Binance y Pedido)
             $expectedCurrency = strtoupper((string) ($order->currency ?: 'USDT'));
             $txCurrency = strtoupper((string) ($rawData['currency'] ?? $payOrder->currency ?? $transaction->asset?->symbol ?? ''));
-            if ($txCurrency !== 'USDT' || $txCurrency !== $expectedCurrency) {
-                return $this->markPendingMismatch(
+
+            $hasReceiptContext = $verificationRequest->hasReceiptImage() || $ocrData !== [];
+            $ocrCurrRaw = trim((string) ($ocrData['currency'] ?? ''));
+            $ocrCurrency = ($ocrCurrRaw !== '' && $ocrCurrRaw !== BinanceReceiptParser::NOT_IDENTIFIED)
+                ? strtoupper($ocrCurrRaw)
+                : null;
+            $ocrAmount = self::normalizeDecimal(isset($ocrData['amount_numeric']) ? (string) $ocrData['amount_numeric'] : null);
+
+            $expectedAmount = $this->resolveAuthoritativeOrderTotal($order);
+            $rawBinanceStr = $rawSignedAmount ?? (string) ($payOrder->amount ?? $transaction->amount);
+            $binanceAmount = self::normalizeDecimal($rawBinanceStr);
+
+            $buildCrossValidation = function (bool $matched, string $resultCode) use (
+                $ocrAmount,
+                $ocrCurrency,
+                $ocrData,
+                $binanceAmount,
+                $txCurrency,
+                $expectedAmount,
+                $expectedCurrency
+            ): array {
+                $ocrFallback = (string) ($ocrData['amount'] ?? BinanceReceiptParser::NOT_IDENTIFIED);
+                $ocrDisplay = $ocrAmount !== null
+                    ? (rtrim(rtrim($ocrAmount, '0'), '.') ?: '0') . ' ' . ($ocrCurrency ?? 'N/D')
+                    : $ocrFallback;
+
+                return [
+                    'ocr_amount' => $ocrAmount,
+                    'ocr_currency' => $ocrCurrency ?? BinanceReceiptParser::NOT_IDENTIFIED,
+                    'ocr_display' => $ocrDisplay,
+                    'binance_amount' => $binanceAmount,
+                    'binance_currency' => $txCurrency !== '' ? $txCurrency : 'N/D',
+                    'order_total' => $expectedAmount,
+                    'order_currency' => $expectedCurrency,
+                    'all_three_match' => $matched,
+                    'result' => $resultCode,
+                ];
+            };
+
+            if ($txCurrency !== 'USDT' || $expectedCurrency !== 'USDT' || $txCurrency !== $expectedCurrency) {
+                $crossData = $buildCrossValidation(false, 'currency_mismatch');
+
+                return $this->markPendingAmountMismatch(
                     $verificationRequest,
                     $order,
-                    "Moneda inválida en Binance: se esperaba {$expectedCurrency} y se recibió [{$txCurrency}].",
-                    'currency_mismatch',
-                    $sourceLabel
+                    "Moneda inválida en la conciliación: Pedido [{$expectedCurrency}], Binance [{$txCurrency}], OCR [" . ($ocrCurrency ?? 'No identificado') . ']. Se requiere USDT en los tres valores.',
+                    $sourceLabel,
+                    $payOrder,
+                    $binanceAmount,
+                    $txCurrency,
+                    $crossData
                 );
             }
 
-            if (! empty($ocrData['currency']) && $ocrData['currency'] !== BinanceReceiptParser::NOT_IDENTIFIED) {
-                $ocrCurr = strtoupper(trim((string) $ocrData['currency']));
-                if ($ocrCurr !== $txCurrency) {
-                    return $this->markPendingMismatch(
-                        $verificationRequest,
-                        $order,
-                        "La moneda extraída por OCR ({$ocrCurr}) no coincide con la de Binance ({$txCurrency}).",
-                        'currency_mismatch',
-                        $sourceLabel
-                    );
-                }
-            }
+            if ($hasReceiptContext && $ocrCurrency !== 'USDT') {
+                $crossData = $buildCrossValidation(false, 'currency_mismatch');
 
-            // 5. Comprobar importe exacto contra total del pedido (y consistencia si OCR lo extrajo)
-            $binanceAmount = $rawSignedAmount !== null
-                ? number_format((float) $rawSignedAmount, 8, '.', '')
-                : number_format((float) $transaction->amount, 8, '.', '');
-            $expectedAmount = number_format((float) $order->total_usdt, 8, '.', '');
-
-            if (bccomp($binanceAmount, $expectedAmount, 8) !== 0) {
-                return $this->markPendingMismatch(
+                return $this->markPendingAmountMismatch(
                     $verificationRequest,
                     $order,
-                    "El importe de Binance ({$binanceAmount} USDT) no coincide con el total del pedido ({$expectedAmount} USDT).",
-                    'amount_mismatch',
-                    $sourceLabel
+                    'La moneda extraída del comprobante por OCR (' . ($ocrCurrency ?? 'No identificado') . ') no corresponde exactamente a USDT.',
+                    $sourceLabel,
+                    $payOrder,
+                    $binanceAmount,
+                    $txCurrency,
+                    $crossData
                 );
             }
 
-            if (! empty($ocrData['amount_numeric']) && is_numeric($ocrData['amount_numeric'])) {
-                $ocrAmountNorm = number_format((float) $ocrData['amount_numeric'], 8, '.', '');
-                if (bccomp($ocrAmountNorm, $expectedAmount, 8) !== 0) {
-                    return $this->markPendingMismatch(
-                        $verificationRequest,
-                        $order,
-                        "El importe reconocido en el comprobante ({$ocrAmountNorm} USDT) no coincide con el pedido ({$expectedAmount} USDT).",
-                        'amount_mismatch',
-                        $sourceLabel
-                    );
-                }
+            // 5. Validación cruzada decimal exacta: OCR === Binance === Total real del pedido (bcmath, 8 decimales)
+            if ($expectedAmount === null || $binanceAmount === null || bccomp($binanceAmount, '0', 8) <= 0) {
+                $crossData = $buildCrossValidation(false, 'amount_mismatch');
+
+                return $this->markPendingAmountMismatch(
+                    $verificationRequest,
+                    $order,
+                    'No fue posible validar con precisión decimal el importe real de Binance frente al total del pedido.',
+                    $sourceLabel,
+                    $payOrder,
+                    $binanceAmount,
+                    $txCurrency,
+                    $crossData
+                );
             }
+
+            if ($hasReceiptContext && ($ocrAmount === null || bccomp($ocrAmount, '0', 8) <= 0)) {
+                $crossData = $buildCrossValidation(false, 'ocr_amount_missing');
+
+                return $this->markPendingAmountMismatch(
+                    $verificationRequest,
+                    $order,
+                    "No se pudo identificar un importe numérico válido en el comprobante OCR frente a Binance ({$binanceAmount} {$txCurrency}) y Pedido ({$expectedAmount} {$expectedCurrency}).",
+                    $sourceLabel,
+                    $payOrder,
+                    $binanceAmount,
+                    $txCurrency,
+                    $crossData
+                );
+            }
+
+            $binanceMatchesOrder = bccomp($binanceAmount, $expectedAmount, 8) === 0;
+            $ocrMatchesOrder = ! $hasReceiptContext || bccomp($ocrAmount, $expectedAmount, 8) === 0;
+            $ocrMatchesBinance = ! $hasReceiptContext || bccomp($ocrAmount, $binanceAmount, 8) === 0;
+
+            if (! $binanceMatchesOrder || ! $ocrMatchesOrder || ! $ocrMatchesBinance) {
+                $crossData = $buildCrossValidation(false, 'amount_mismatch');
+                $ocrLabel = $ocrAmount !== null ? "{$ocrAmount} " . ($ocrCurrency ?? 'N/D') : 'No identificado';
+
+                return $this->markPendingAmountMismatch(
+                    $verificationRequest,
+                    $order,
+                    "Discrepancia en validación cruzada de importes: OCR [{$ocrLabel}], Binance [{$binanceAmount} {$txCurrency}], Pedido [{$expectedAmount} {$expectedCurrency}].",
+                    $sourceLabel,
+                    $payOrder,
+                    $binanceAmount,
+                    $txCurrency,
+                    $crossData
+                );
+            }
+
+            $crossData = $buildCrossValidation(true, 'match');
 
             // 6. Comprobar que el destinatario corresponda a la cuenta Binance del vendedor
             $receiverId = trim((string) ($payOrder->receiver_identifier
@@ -493,6 +603,7 @@ class OrderPaymentVerificationService
                 'receiverBinanceId' => $receiverId,
                 'payerBinanceId' => data_get($rawData, 'payerInfo.binanceId') ?? $payOrder->payer_identifier,
                 'binanceSource' => $sourceLabel,
+                'cross_amount_validation' => $crossData,
             ], static fn ($v) => $v !== null);
 
             $payOrder->update([
@@ -543,6 +654,88 @@ class OrderPaymentVerificationService
                 'message' => self::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_VERIFIED),
             ];
         });
+    }
+
+    /**
+     * Calcula el total real del pedido en el servidor a partir de sus ítems (precio unitario * cantidad)
+     * con aritmética decimal exacta (bcmath), verificando consistencia con orders.total_usdt.
+     */
+    private function resolveAuthoritativeOrderTotal(Order $order): ?string
+    {
+        $storedTotal = self::normalizeDecimal((string) $order->total_usdt);
+        if ($storedTotal === null) {
+            return null;
+        }
+
+        $items = $order->items()->get(['unit_price_usdt', 'quantity']);
+        if ($items->isEmpty()) {
+            return bccomp($storedTotal, '0', 8) > 0 ? $storedTotal : null;
+        }
+
+        $recomputed = '0.00000000';
+        foreach ($items as $item) {
+            $unitPrice = self::normalizeDecimal((string) $item->unit_price_usdt);
+            $qty = (int) $item->quantity;
+            if ($unitPrice === null || $qty <= 0 || bccomp($unitPrice, '0', 8) <= 0) {
+                return null;
+            }
+            $lineSubtotal = bcmul($unitPrice, (string) $qty, 8);
+            $recomputed = bcadd($recomputed, $lineSubtotal, 8);
+        }
+
+        if (bccomp($recomputed, $storedTotal, 8) !== 0) {
+            return null;
+        }
+
+        return $recomputed;
+    }
+
+    /**
+     * Order ID coincide en Binance, pero el importe recibido difiere del total del pedido.
+     * Conserva el comprobante y los datos OCR para revisión administrativa sin aprobar el pedido.
+     *
+     * @return array{verified: bool, outcome: string, status: string, message: string}
+     */
+    private function markPendingAmountMismatch(
+        PaymentVerificationRequest $request,
+        Order $order,
+        string $internalReason,
+        ?string $binanceSource = null,
+        ?PayOrder $payOrder = null,
+        ?string $binanceAmount = null,
+        ?string $currency = null,
+        ?array $crossAmountValidation = null
+    ): array {
+        $payload = is_array($request->verification_payload) ? $request->verification_payload : [];
+        if ($crossAmountValidation !== null) {
+            $payload['cross_amount_validation'] = $crossAmountValidation;
+        }
+
+        $request->update([
+            'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
+            'verification_outcome' => PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH,
+            'ocr_comparison_result' => 'amount_mismatch',
+            'binance_order_id' => $payOrder?->merchant_trade_no ?? $request->binance_order_id,
+            'binance_transaction_id' => $payOrder?->transaction_id_external ?? $request->binance_transaction_id,
+            'verified_amount' => $binanceAmount ?? $request->verified_amount,
+            'verified_currency' => $currency ?? $request->verified_currency,
+            'binance_source' => $binanceSource ?? $request->binance_source,
+            'verification_payload' => $payload ?: null,
+            'failure_reason' => $internalReason,
+            'checked_at' => now(),
+        ]);
+
+        $order->update([
+            'status' => Order::STATUS_PENDIENTE_VERIFICACION,
+            'verification_notes' => $internalReason,
+        ]);
+
+        return [
+            'verified' => false,
+            'outcome' => PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH,
+            'status' => Order::STATUS_PENDIENTE_VERIFICACION,
+            'message' => self::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH),
+        ];
     }
 
     /**

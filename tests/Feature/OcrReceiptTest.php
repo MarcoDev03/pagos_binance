@@ -398,4 +398,31 @@ TEXT;
             @unlink($img2Path);
         }
     }
+
+    public function test_ocr_service_prefers_bundled_project_binary_and_rejects_exe_on_linux(): void
+    {
+        config(['ocr.executable' => null]);
+
+        /** @var BinanceReceiptOcrService $ocrService */
+        $ocrService = app(BinanceReceiptOcrService::class);
+        $diag = $ocrService->diagnostics();
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $expectedExe = realpath(base_path('bin/tesseract/windows-x64/tesseract.exe'));
+            $this->assertNotFalse($expectedExe);
+            $this->assertTrue($diag['available']);
+            $this->assertSame($expectedExe, realpath((string) $diag['executable']));
+        }
+
+        $expectedTessdata = realpath(storage_path('app/tessdata'));
+        $this->assertNotFalse($expectedTessdata);
+        $this->assertSame($expectedTessdata, realpath((string) $diag['tessdata_dir']));
+        $this->assertContains('spa', $diag['languages']);
+        $this->assertContains('eng', $diag['languages']);
+
+        // Comprobar mediante reflexión que en Linux nunca se aceptaría un binario .exe de Windows
+        $method = new \ReflectionMethod($ocrService, 'isValidExecutable');
+        $method->setAccessible(true);
+        $this->assertFalse($method->invoke($ocrService, base_path('bin/tesseract/windows-x64/tesseract.exe'), 'Linux'));
+    }
 }

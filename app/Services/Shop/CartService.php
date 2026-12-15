@@ -82,7 +82,7 @@ class CartService
             }
 
             $cleaned[$product->id] = $qty;
-            $unitPrice = number_format((float) $product->price_usdt, 8, '.', '');
+            $unitPrice = OrderPaymentVerificationService::normalizeDecimal((string) $product->price_usdt) ?? '0.00000000';
             $subtotal = bcmul($unitPrice, (string) $qty, 8);
             $total = bcadd($total, $subtotal, 8);
             $totalCount += $qty;

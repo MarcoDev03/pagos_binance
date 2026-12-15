@@ -54,7 +54,15 @@
                 </td>
                 <td class="text-end font-mono-num fw-semibold text-warning">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} USDT</td>
                 <td class="font-mono-num small text-secondary">{{ $order->submitted_transaction_code ?? '—' }}</td>
-                <td><x-admin.status-badge :status="$order->status" /></td>
+                <td>
+                    <x-admin.status-badge :status="$order->status" />
+                    <div class="text-secondary font-mono-num mt-1" style="font-size: 0.72rem;">
+                        Intentos: {{ $order->verificationAttemptsUsed() }}/{{ $order->maxVerificationAttempts() }}
+                        @if ($order->hasExhaustedVerificationAttempts())
+                            · <span class="text-danger">Agotados</span>
+                        @endif
+                    </div>
+                </td>
                 <td class="font-mono-num small text-secondary">{{ $order->created_at?->format('Y-m-d H:i:s') }}</td>
                 <td class="font-mono-num small text-secondary">{{ $order->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</td>
                 <td class="text-end">

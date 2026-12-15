@@ -14,6 +14,7 @@ class PaymentVerificationRequest extends Model
     public const OUTCOME_VERIFIED = 'verified';
     public const OUTCOME_NO_PAYMENTS = 'no_payments';
     public const OUTCOME_MISMATCH = 'mismatch';
+    public const OUTCOME_AMOUNT_MISMATCH = 'amount_mismatch';
     public const OUTCOME_API_ERROR = 'api_error';
     public const OUTCOME_UNIDENTIFIED = 'unidentified';
     public const OUTCOME_UNCONFIRMED = 'unconfirmed';

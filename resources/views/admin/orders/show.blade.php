@@ -40,6 +40,14 @@
                         <dt class="col-5 text-secondary">Cliente</dt><dd class="col-7">{{ $order->user?->name }} ({{ $order->user?->email }})</dd>
                         <dt class="col-5 text-secondary">Total</dt><dd class="col-7 font-mono-num text-warning fw-bold">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} {{ $order->currency ?: 'USDT' }}</dd>
                         <dt class="col-5 text-secondary">Estado del pago</dt><dd class="col-7"><x-admin.status-badge :status="$order->paymentStatusLabel()" /></dd>
+                        <dt class="col-5 text-secondary">Intentos utilizados</dt><dd class="col-7 font-mono-num text-white">{{ $order->verificationAttemptsUsed() }} / {{ $order->maxVerificationAttempts() }}</dd>
+                        <dt class="col-5 text-secondary">Intentos restantes</dt>
+                        <dd class="col-7 font-mono-num">
+                            {{ $order->remainingVerificationAttempts() }}
+                            @if ($order->hasExhaustedVerificationAttempts())
+                                <span class="badge badge-soft-danger ms-1">Agotados</span>
+                            @endif
+                        </dd>
                         <dt class="col-5 text-secondary">Código enviado</dt><dd class="col-7 font-mono-num">{{ $order->submitted_transaction_code ?? '—' }}</dd>
                         <dt class="col-5 text-secondary">Fecha compra</dt><dd class="col-7 font-mono-num">{{ $order->created_at?->format('Y-m-d H:i:s') }}</dd>
                         <dt class="col-5 text-secondary">Fecha pago</dt><dd class="col-7 font-mono-num">{{ $order->paid_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
@@ -106,11 +114,29 @@
             <div class="bn-card mb-4">
                 <div class="bn-card-header">
                     <h2 class="bn-card-title">Historial de solicitudes y comprobantes OCR</h2>
+                    <span class="badge {{ $order->hasExhaustedVerificationAttempts() ? 'badge-soft-danger' : 'badge-soft-info' }} font-mono-num">
+                        {{ $order->verificationAttemptsUsed() }}/{{ $order->maxVerificationAttempts() }} intentos
+                    </span>
                 </div>
                 <div class="bn-card-body">
                     @forelse ($order->verificationRequests as $vr)
                         @php
                             $ocrData = is_array($vr->ocr_extracted_data) ? $vr->ocr_extracted_data : [];
+                            $crossAmounts = is_array($vr->verification_payload['cross_amount_validation'] ?? null)
+                                ? $vr->verification_payload['cross_amount_validation']
+                                : null;
+                            $fmtNum = static fn (?string $val, ?string $curr): string => $val !== null
+                                ? ((rtrim(rtrim($val, '0'), '.') ?: '0') . ' ' . ($curr ?: 'USDT'))
+                                : '—';
+                            $ocrCrossLabel = $crossAmounts
+                                ? ($crossAmounts['ocr_display'] ?? 'No identificado')
+                                : ($ocrData['amount'] ?? 'No identificado');
+                            $binanceCrossLabel = $crossAmounts
+                                ? $fmtNum($crossAmounts['binance_amount'] ?? null, $crossAmounts['binance_currency'] ?? null)
+                                : ($vr->verified_amount !== null ? $fmtNum((string) $vr->verified_amount, $vr->verified_currency) : '—');
+                            $orderCrossLabel = $crossAmounts
+                                ? $fmtNum($crossAmounts['order_total'] ?? null, $crossAmounts['order_currency'] ?? null)
+                                : $fmtNum((string) $order->total_usdt, $order->currency ?: 'USDT');
                             $comparisonLabel = match ($vr->ocr_comparison_result) {
                                 'match' => 'Coincide',
                                 'mismatch' => 'No coincide',
@@ -154,6 +180,11 @@
                                     @if ($vr->binance_source)
                                         · Fuente: <span class="font-mono-num">{{ $vr->binance_source }}</span>
                                     @endif
+                                </div>
+                            @endif
+                            @if ($crossAmounts)
+                                <div class="small font-mono-num text-secondary mt-1">
+                                    Importes → OCR: <span class="text-white">{{ $ocrCrossLabel }}</span> · Binance: <span class="text-white">{{ $binanceCrossLabel }}</span> · Pedido: <span class="text-warning">{{ $orderCrossLabel }}</span>
                                 </div>
                             @endif
                             @if ($vr->failure_reason)
@@ -210,6 +241,18 @@
                                                             <dt class="col-4 text-secondary">Fuente consultada</dt><dd class="col-8 font-mono-num">{{ $vr->binance_source ?? '—' }}</dd>
                                                             <dt class="col-4 text-secondary">Order ID Binance</dt><dd class="col-8 font-mono-num">{{ $vr->binance_order_id ?? '—' }}</dd>
                                                             <dt class="col-4 text-secondary">Transaction ID</dt><dd class="col-8 font-mono-num">{{ $vr->binance_transaction_id ?? '—' }}</dd>
+                                                            <dt class="col-4 text-secondary">Importe OCR (comprobante)</dt><dd class="col-8 font-mono-num">{{ $ocrCrossLabel }}</dd>
+                                                            <dt class="col-4 text-secondary">Importe Binance (API)</dt><dd class="col-8 font-mono-num">{{ $binanceCrossLabel }}</dd>
+                                                            <dt class="col-4 text-secondary">Importe Pedido (Laravel)</dt><dd class="col-8 font-mono-num text-warning">{{ $orderCrossLabel }}</dd>
+                                                            <dt class="col-4 text-secondary">Validación 3 importes</dt><dd class="col-8">
+                                                                @if ($crossAmounts)
+                                                                    <span class="badge {{ ($crossAmounts['all_three_match'] ?? false) ? 'badge-soft-success' : 'badge-soft-danger' }}">
+                                                                        {{ ($crossAmounts['all_three_match'] ?? false) ? 'Coinciden los 3 importes (USDT)' : 'No coinciden' }}
+                                                                    </span>
+                                                                @else
+                                                                    —
+                                                                @endif
+                                                            </dd>
                                                             <dt class="col-4 text-secondary">Fecha verificación</dt><dd class="col-8 font-mono-num">{{ $vr->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
                                                         </dl>
                                                     </div>

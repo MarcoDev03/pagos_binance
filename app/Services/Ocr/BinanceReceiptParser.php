@@ -2,6 +2,8 @@
 
 namespace App\Services\Ocr;
 
+use App\Services\Shop\OrderPaymentVerificationService;
+
 class BinanceReceiptParser
 {
     public const NOT_IDENTIFIED = 'No identificado';
@@ -582,9 +584,10 @@ class BinanceReceiptParser
 
             if (preg_match('/(\d+(?:[.,]\d+)?)\s*([A-Z]{2,8})\b/i', $candidate, $m)) {
                 $num = $this->formatNumberToken($m[1]);
-                if (is_numeric($num)) {
+                $normalizedDecimal = OrderPaymentVerificationService::normalizeDecimal($num);
+                if ($normalizedDecimal !== null) {
                     return [
-                        'amount_numeric' => number_format((float) $num, 8, '.', ''),
+                        'amount_numeric' => $normalizedDecimal,
                         'currency' => strtoupper($m[2]),
                     ];
                 }

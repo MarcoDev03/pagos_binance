@@ -1,7 +1,7 @@
 @extends('layouts.admin')
 
-@section('title', 'Binance Pay')
-@section('page-title', 'Binance Pay — Historial de Cuenta')
+@section('title', 'Binance Transf')
+@section('page-title', 'Historial de Cuenta')
 @section('page-subtitle', 'Movimientos reales obtenidos directamente desde GET https://api.binance.com/sapi/v1/pay/transactions')
 
 @section('page-actions')
@@ -81,7 +81,7 @@
         </x-slot:extra>
     </x-admin.table-filters>
 
-    <x-admin.data-table title="Transacciones reales de Binance Pay">
+    <x-admin.data-table title="Transacciones reales de Binance">
         <x-slot:head>
             <tr>
                 <th>Fecha y hora</th>

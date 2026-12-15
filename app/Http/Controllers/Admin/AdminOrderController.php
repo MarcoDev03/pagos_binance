@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\BinanceConnection;
+use App\Models\BinanceInternalTransfer;
 use App\Models\Order;
 use App\Models\PaymentVerificationRequest;
+use App\Models\PayOrder;
 use App\Models\SyncLog;
 use App\Models\SystemLog;
 use App\Services\Binance\BinanceSyncService;
@@ -73,7 +75,7 @@ class AdminOrderController extends Controller
             abort(403, 'No tienes permiso para ver un pedido perteneciente a otro vendedor.');
         }
 
-        $order->load(['user', 'seller', 'items.product', 'payTransaction.payOrder', 'verificationRequests.matchedTransaction']);
+        $order->load(['user', 'seller', 'items.product', 'payTransaction.payOrder', 'verificationRequests.matchedTransaction', 'latestVerificationRequest']);
 
         return view('admin.orders.show', [
             'order' => $order,
@@ -289,6 +291,99 @@ class AdminOrderController extends Controller
             ->with('info', "Pedido {$order->order_number} marcado como CANCELADO.");
     }
 
+    public function destroy(Request $request, Order $order): RedirectResponse|JsonResponse
+    {
+        if (! $order->isVisibleToAdmin($request->user())) {
+            abort(403, 'No tienes permiso para eliminar pedidos de otro vendedor.');
+        }
+
+        $orderId = $order->id;
+        $orderNumber = $order->order_number;
+        $receiptPathsToDelete = [];
+        $deleted = false;
+
+        DB::transaction(function () use ($orderId, &$receiptPathsToDelete, &$deleted): void {
+            /** @var Order|null $lockedOrder */
+            $lockedOrder = Order::query()
+                ->whereKey($orderId)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $lockedOrder) {
+                return;
+            }
+
+            $candidatePaths = PaymentVerificationRequest::query()
+                ->where('order_id', $lockedOrder->id)
+                ->whereNotNull('receipt_image_path')
+                ->pluck('receipt_image_path')
+                ->filter()
+                ->unique()
+                ->values();
+
+            foreach ($candidatePaths as $path) {
+                $sharedElsewhere = PaymentVerificationRequest::query()
+                    ->where('receipt_image_path', $path)
+                    ->where('order_id', '!=', $lockedOrder->id)
+                    ->exists();
+
+                if (! $sharedElsewhere) {
+                    $receiptPathsToDelete[] = (string) $path;
+                }
+            }
+
+            PayOrder::query()
+                ->where('used_for_order_id', $lockedOrder->id)
+                ->update([
+                    'used_for_order_id' => null,
+                    'used_at' => null,
+                ]);
+
+            BinanceInternalTransfer::query()
+                ->where('used_for_order_id', $lockedOrder->id)
+                ->update([
+                    'used_for_order_id' => null,
+                    'used_at' => null,
+                ]);
+
+            $lockedOrder->delete();
+            $deleted = true;
+        });
+
+        if ($deleted) {
+            foreach ($receiptPathsToDelete as $path) {
+                if (Storage::disk('local')->exists($path)) {
+                    Storage::disk('local')->delete($path);
+                }
+            }
+
+            $orderReceiptDir = "order-receipts/order-{$orderId}";
+            if (Storage::disk('local')->exists($orderReceiptDir)) {
+                Storage::disk('local')->deleteDirectory($orderReceiptDir);
+            }
+
+            SystemLog::record(
+                'delete_order',
+                'orders',
+                "Pedido {$orderNumber} eliminado manualmente por el administrador.",
+                $request
+            );
+        }
+
+        $successMessage = "El pedido {$orderNumber} fue eliminado correctamente.";
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'deleted' => $deleted,
+                'message' => $successMessage,
+            ]);
+        }
+
+        return redirect()
+            ->route('admin.orders.index')
+            ->with('success', $successMessage);
+    }
+
     public function notifications(Request $request): JsonResponse
     {
         $isOrdersView = $request->boolean('is_orders_view');
@@ -400,6 +495,7 @@ class AdminOrderController extends Controller
                 ->whereIn('verification_outcome', [
                     PaymentVerificationRequest::OUTCOME_VERIFIED,
                     PaymentVerificationRequest::OUTCOME_MISMATCH,
+                    PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH,
                 ])
                 ->whereNull('admin_modal_seen_at')
                 ->where('created_at', '>=', now()->subHour())

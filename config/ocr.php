@@ -1,7 +1,13 @@
 <?php
 
 return [
-    'executable' => env('TESSERACT_PATH', 'C:\\Program Files\\Tesseract-OCR\\tesseract.exe'),
+    'executable' => env('TESSERACT_PATH'),
+    'executables' => [
+        'windows_x64' => base_path('bin/tesseract/windows-x64/tesseract.exe'),
+        'linux_x64' => base_path('bin/tesseract/linux-x86_64/tesseract'),
+        'linux_arm64' => base_path('bin/tesseract/linux-arm64/tesseract'),
+        'darwin' => base_path('bin/tesseract/macos/tesseract'),
+    ],
     'tessdata_dir' => env('TESSERACT_TESSDATA_DIR', storage_path('app/tessdata')),
     'languages' => env('TESSERACT_LANGS', 'spa+eng'),
     'psm' => (int) env('TESSERACT_PSM', 3),

@@ -83,7 +83,7 @@
                 <a href="{{ route('admin.pay.index') }}"
                    class="sidebar-link {{ request()->routeIs('admin.pay.*') ? 'active' : '' }}">
                     <i class="bi bi-qr-code"></i>
-                    <span>Binance Pay</span>
+                    <span>Binance Transf</span>
                 </a>
             @endcan
 

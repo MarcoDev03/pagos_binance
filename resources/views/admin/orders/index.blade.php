@@ -68,7 +68,7 @@
         </div>
     </div>
 
-    <x-admin.data-table title="Listado de pedidos">
+    <x-admin.data-table title="Listado de pedidos" :top-scroll="true">
         <x-slot:head>
             <tr>
                 <th>Nº Pedido</th>
@@ -78,6 +78,7 @@
                 <th>Código enviado</th>
                 <th>Estado pedido</th>
                 <th>Estado pago</th>
+                <th>Intentos</th>
                 <th>Fecha compra</th>
                 <th>Fecha verificación</th>
                 <th class="text-end">Acción</th>
@@ -104,19 +105,114 @@
                 </td>
                 <td><x-admin.status-badge :status="$order->status" /></td>
                 <td><x-admin.status-badge :status="$order->paymentStatusLabel()" /></td>
+                <td class="small">
+                    <div class="font-mono-num text-white">{{ $order->verificationAttemptsUsed() }} / {{ $order->maxVerificationAttempts() }}</div>
+                    <div class="text-secondary" style="font-size: 0.74rem;">Restantes: {{ $order->remainingVerificationAttempts() }}</div>
+                    @if ($order->hasExhaustedVerificationAttempts())
+                        <span class="badge badge-soft-danger mt-1">Agotado</span>
+                    @endif
+                </td>
                 <td class="font-mono-num small text-secondary">{{ $order->created_at?->format('Y-m-d H:i:s') }}</td>
                 <td class="font-mono-num small text-secondary">{{ $order->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</td>
-                <td class="text-end">
-                    <a href="{{ route('admin.orders.show', $order) }}" class="btn btn-dark-outline btn-sm">
-                        <i class="bi bi-eye me-1"></i> Detalle
-                    </a>
+                <td class="text-end text-nowrap">
+                    <div class="d-inline-flex align-items-center justify-content-end gap-1">
+                        <a href="{{ route('admin.orders.show', $order) }}" class="btn btn-dark-outline btn-sm">
+                            <i class="bi bi-eye me-1"></i> Detalle
+                        </a>
+                        <button type="button"
+                            class="btn btn-outline-danger btn-sm btn-delete-order"
+                            data-bs-toggle="modal"
+                            data-bs-target="#deleteOrderModal"
+                            data-delete-url="{{ route('admin.orders.destroy', $order) }}"
+                            data-order-number="{{ $order->order_number }}"
+                            title="Eliminar pedido"
+                            aria-label="Eliminar pedido {{ $order->order_number }}">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
                 </td>
             </tr>
         @empty
-            <x-admin.empty-state colspan="10" title="Sin pedidos registrados" message="Aún no se han realizado compras desde la tienda." />
+            <x-admin.empty-state colspan="11" title="Sin pedidos registrados" message="Aún no se han realizado compras desde la tienda." />
         @endforelse
         <x-slot:footer>
             <x-admin.pagination :paginator="$orders" />
         </x-slot:footer>
     </x-admin.data-table>
+
+    <div class="modal fade" id="deleteOrderModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered modal-sm" style="max-width: 420px;">
+            <div class="modal-content border-secondary" style="background: #161a21;">
+                <form id="deleteOrderForm" method="POST" action="">
+                    @csrf
+                    @method('DELETE')
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold text-white">¿Eliminar este pedido?</h5>
+                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="small text-secondary mb-1">Esta acción no se puede deshacer.</p>
+                        <div class="small font-mono-num text-warning" id="deleteOrderModalNumber"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" id="cancelDeleteOrderBtn" class="btn btn-dark-outline btn-sm" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="submit" id="confirmDeleteOrderBtn" class="btn btn-danger btn-sm">
+                            <i class="bi bi-trash me-1"></i> Eliminar
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
 @endsection
+
+@push('scripts')
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const deleteModal = document.getElementById('deleteOrderModal');
+    const deleteForm = document.getElementById('deleteOrderForm');
+    const orderNumberLabel = document.getElementById('deleteOrderModalNumber');
+    const confirmBtn = document.getElementById('confirmDeleteOrderBtn');
+    const cancelBtn = document.getElementById('cancelDeleteOrderBtn');
+    if (!deleteModal || !deleteForm || !confirmBtn) return;
+
+    let isSubmittingDelete = false;
+
+    const resetDeleteControls = () => {
+        isSubmittingDelete = false;
+        confirmBtn.disabled = false;
+        confirmBtn.innerHTML = '<i class="bi bi-trash me-1"></i> Eliminar';
+        if (cancelBtn) cancelBtn.disabled = false;
+    };
+
+    deleteModal.addEventListener('show.bs.modal', (event) => {
+        const trigger = event.relatedTarget;
+        if (!trigger) return;
+        const url = trigger.getAttribute('data-delete-url') || '';
+        const orderNum = trigger.getAttribute('data-order-number') || '';
+        deleteForm.setAttribute('action', url);
+        if (orderNumberLabel) {
+            orderNumberLabel.textContent = orderNum ? 'Pedido: ' + orderNum : '';
+        }
+        resetDeleteControls();
+    });
+
+    deleteModal.addEventListener('hidden.bs.modal', () => {
+        if (!isSubmittingDelete) {
+            deleteForm.setAttribute('action', '');
+        }
+    });
+
+    deleteForm.addEventListener('submit', (e) => {
+        if (isSubmittingDelete || !deleteForm.getAttribute('action')) {
+            e.preventDefault();
+            return;
+        }
+        isSubmittingDelete = true;
+        confirmBtn.disabled = true;
+        confirmBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Eliminando...';
+        if (cancelBtn) cancelBtn.disabled = true;
+    });
+});
+</script>
+@endpush

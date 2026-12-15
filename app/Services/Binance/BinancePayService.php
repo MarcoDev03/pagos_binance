@@ -214,10 +214,13 @@ class BinancePayService
         }
 
         $currency = strtoupper((string) ($item['currency'] ?? 'USDT'));
-        $rawAmount = (string) ($item['amount'] ?? '0');
-        $signedFloat = (float) $rawAmount;
-        $numericAmount = abs($signedFloat);
-        $direction = $signedFloat < 0 ? 'OUT' : 'IN';
+        $rawAmount = trim((string) ($item['amount'] ?? '0'));
+        $isNegative = str_starts_with($rawAmount, '-');
+        $unsignedRaw = ltrim($rawAmount, '+-');
+        $decimalAmount = preg_match('/^\d+(?:\.\d+)?$/', $unsignedRaw)
+            ? bcadd($unsignedRaw, '0', 8)
+            : number_format(abs((float) $rawAmount), 8, '.', '');
+        $direction = $isNegative ? 'OUT' : 'IN';
         $orderType = strtoupper((string) ($item['orderType'] ?? 'PAY'));
         $txTimeMs = $item['transactionTime'] ?? null;
         $txDate = $txTimeMs
@@ -225,9 +228,11 @@ class BinancePayService
             : now();
 
         $orderId = isset($item['orderId']) && $item['orderId'] !== '' ? (string) $item['orderId'] : null;
-        $fee = isset($item['totalPaymentFee']) && is_numeric($item['totalPaymentFee'])
-            ? abs((float) $item['totalPaymentFee'])
-            : 0.0;
+        $rawFee = trim((string) ($item['totalPaymentFee'] ?? '0'));
+        $unsignedFee = ltrim($rawFee, '+-');
+        $decimalFee = preg_match('/^\d+(?:\.\d+)?$/', $unsignedFee)
+            ? bcadd($unsignedFee, '0', 8)
+            : '0.00000000';
 
         [$payerName, $payerIdentifier] = $this->extractPartyInfo($item['payerInfo'] ?? null, $item['counterpartyId'] ?? null);
         [$receiverName, $receiverIdentifier] = $this->extractPartyInfo($item['receiverInfo'] ?? null);
@@ -251,8 +256,8 @@ class BinancePayService
             $externalId,
             $orderId,
             $currency,
-            $numericAmount,
-            $fee,
+            $decimalAmount,
+            $decimalFee,
             $direction,
             $orderType,
             $txDate,
@@ -280,12 +285,12 @@ class BinancePayService
                 'order_number' => $orderId,
                 'transaction_type' => 'PAY_'.$orderType,
                 'direction' => $direction,
-                'amount' => number_format($numericAmount, 8, '.', ''),
+                'amount' => $decimalAmount,
                 'price' => null,
-                'total' => number_format($numericAmount, 8, '.', ''),
+                'total' => $decimalAmount,
                 'fiat_currency' => null,
                 'fiat_amount' => null,
-                'fee' => number_format($fee, 8, '.', ''),
+                'fee' => $decimalFee,
                 'status' => $normalizedTxStatus,
                 'transaction_date' => $txDate,
                 'completed_at' => $normalizedTxStatus === Transaction::STATUS_COMPLETED ? $txDate : null,
@@ -319,8 +324,8 @@ class BinancePayService
                     'receiver_identifier' => $receiverIdentifier ? mb_substr($receiverIdentifier, 0, 128) : null,
                     'currency' => $currency,
                     'wallet_type' => $walletTypeLabel,
-                    'amount' => number_format($numericAmount, 8, '.', ''),
-                    'total_payment_fee' => $fee > 0 ? number_format($fee, 8, '.', '') : null,
+                    'amount' => $decimalAmount,
+                    'total_payment_fee' => bccomp($decimalFee, '0', 8) > 0 ? $decimalFee : null,
                     'note' => $note ? (string) $note : null,
                     'extra_info' => $extraInfo ?: null,
                     'order_status' => $rawOrderStatus,

@@ -437,6 +437,49 @@ body {
     background-color: rgba(255, 255, 255, 0.02);
 }
 
+/* Top horizontal scrollbar for wide tables */
+.bn-top-scrollbar {
+    overflow-x: auto;
+    overflow-y: hidden;
+    height: 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background-color: #11151b;
+    scrollbar-color: #4b5563 #11151b;
+    scrollbar-width: thin;
+}
+
+.bn-top-scrollbar::-webkit-scrollbar {
+    height: 10px;
+}
+
+.bn-top-scrollbar::-webkit-scrollbar-track {
+    background: #11151b;
+}
+
+.bn-top-scrollbar::-webkit-scrollbar-thumb {
+    background: #3d4552;
+    border-radius: 999px;
+    border: 2px solid #11151b;
+}
+
+.bn-top-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: var(--accent-yellow);
+}
+
+.bn-top-scrollbar-inner {
+    height: 1px;
+}
+
+.table-responsive.bn-scroll-top-only {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.table-responsive.bn-scroll-top-only::-webkit-scrollbar {
+    height: 0;
+    display: none;
+}
+
 /* Badges */
 .badge-soft-success,
 .badge-soft-green { background: rgba(14, 203, 129, 0.14); color: #0ecb81; border: 1px solid rgba(14, 203, 129, 0.28); }

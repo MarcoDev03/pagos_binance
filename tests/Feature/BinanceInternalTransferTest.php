@@ -73,16 +73,16 @@ class BinanceInternalTransferTest extends TestCase
         $this->actingAs($this->admin)
             ->get(route('admin.pay.index'))
             ->assertOk()
-            ->assertSee('Binance Pay — Historial de Cuenta')
+            ->assertSee('Historial de Cuenta')
             ->assertSee('/sapi/v1/pay/transactions');
 
-        // /admin/binance abre la nueva vista independiente y el sidebar conserva Binance Pay y Binance
+        // /admin/binance abre la nueva vista independiente y el sidebar conserva Binance Transf y Binance
         $this->actingAs($this->admin)
             ->get(route('admin.binance.internal.index'))
             ->assertOk()
             ->assertSee('Binance — Transferencias internas')
             ->assertSee('/sapi/v1/capital/deposit/hisrec')
-            ->assertSee('Binance Pay')
+            ->assertSee('<span>Binance Transf</span>', false)
             ->assertSee('<span>Binance</span>', false);
     }
 

@@ -1,4 +1,4 @@
-@props(['title' => null])
+@props(['title' => null, 'topScroll' => false])
 
 <div class="bn-card">
     @if ($title || isset($actions))
@@ -8,7 +8,13 @@
         </div>
     @endif
 
-    <div class="table-responsive">
+    @if ($topScroll)
+        <div class="bn-top-scrollbar d-none" data-bn-top-scroll aria-label="Desplazamiento horizontal superior de la tabla">
+            <div class="bn-top-scrollbar-inner"></div>
+        </div>
+    @endif
+
+    <div class="table-responsive {{ $topScroll ? 'bn-scroll-top-only' : '' }}" @if($topScroll) data-bn-scroll-body @endif>
         <table class="table table-binance">
             <thead>
                 {{ $head }}
@@ -25,3 +31,55 @@
         </div>
     @endif
 </div>
+
+@if ($topScroll)
+    @once
+        @push('scripts')
+            <script>
+                document.addEventListener('DOMContentLoaded', () => {
+                    document.querySelectorAll('[data-bn-top-scroll]').forEach((topBar) => {
+                        const card = topBar.closest('.bn-card');
+                        const bodyWrap = card?.querySelector('[data-bn-scroll-body]');
+                        const inner = topBar.querySelector('.bn-top-scrollbar-inner');
+                        const table = bodyWrap?.querySelector('table');
+                        if (!bodyWrap || !inner || !table) return;
+
+                        let syncingTop = false;
+                        let syncingBody = false;
+
+                        const updateDimensions = () => {
+                            const scrollW = table.scrollWidth;
+                            const clientW = bodyWrap.clientWidth;
+                            inner.style.width = scrollW + 'px';
+                            topBar.classList.toggle('d-none', scrollW <= clientW + 1);
+                            if (topBar.scrollLeft !== bodyWrap.scrollLeft) {
+                                topBar.scrollLeft = bodyWrap.scrollLeft;
+                            }
+                        };
+
+                        topBar.addEventListener('scroll', () => {
+                            if (syncingBody) return;
+                            syncingTop = true;
+                            bodyWrap.scrollLeft = topBar.scrollLeft;
+                            requestAnimationFrame(() => { syncingTop = false; });
+                        });
+
+                        bodyWrap.addEventListener('scroll', () => {
+                            if (syncingTop) return;
+                            syncingBody = true;
+                            topBar.scrollLeft = bodyWrap.scrollLeft;
+                            requestAnimationFrame(() => { syncingBody = false; });
+                        });
+
+                        updateDimensions();
+                        window.addEventListener('resize', updateDimensions);
+                        if (typeof ResizeObserver !== 'undefined') {
+                            new ResizeObserver(updateDimensions).observe(table);
+                            new ResizeObserver(updateDimensions).observe(bodyWrap);
+                        }
+                    });
+                });
+            </script>
+        @endpush
+    @endonce
+@endif

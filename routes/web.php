@@ -228,6 +228,7 @@ Route::prefix('admin')
             Route::post('/{order}/complete', [AdminOrderController::class, 'complete'])->name('complete');
             Route::post('/{order}/cancel', [AdminOrderController::class, 'cancel'])->name('cancel');
             Route::post('/{order}/reject', [AdminOrderController::class, 'reject'])->name('reject');
+            Route::delete('/{order}', [AdminOrderController::class, 'destroy'])->name('destroy');
         });
 
         Route::get('/logs', [SystemLogController::class, 'index'])
@@ -263,6 +264,9 @@ Route::prefix('compras')
         });
 
         Route::middleware('permission:shop.orders.own')->group(function (): void {
+            Route::post('/verificar', [ShopController::class, 'verifyCheckoutReceipt'])
+                ->middleware('throttle:shop-actions')
+                ->name('checkout.verify');
             Route::get('/mis-pedidos', [ShopController::class, 'myOrders'])->name('orders.index');
             Route::get('/mis-pedidos/{order}', [ShopController::class, 'showMyOrder'])->name('orders.show');
             Route::get('/mis-pedidos/{order}/estado', [ShopController::class, 'orderStatus'])->name('orders.status');

@@ -62,7 +62,7 @@ class CommercialAdminTest extends TestCase
         $response->assertSee('Pedidos');
         $response->assertSee('Ventas');
         $response->assertSee('Métodos de pago');
-        $response->assertSee('Binance Pay');
+        $response->assertSee('<span>Binance Transf</span>', false);
         $response->assertSee('Binance');
         $response->assertSee('href="' . route('admin.pay.index') . '"', false);
         $response->assertSee('href="' . route('admin.binance.internal.index') . '"', false);

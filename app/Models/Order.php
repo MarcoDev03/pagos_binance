@@ -18,6 +18,7 @@ class Order extends Model
     public const STATUS_COMPLETADO = 'COMPLETADO';
     public const STATUS_RECHAZADO = 'RECHAZADO';
     public const STATUS_CANCELADO = 'CANCELADO';
+    public const MAX_VERIFICATION_ATTEMPTS = 3;
 
     protected $fillable = [
         'order_number',
@@ -27,6 +28,8 @@ class Order extends Model
         'total_usdt',
         'currency',
         'status',
+        'verification_attempts',
+        'max_verification_attempts',
         'submitted_transaction_code',
         'pay_transaction_id',
         'paid_at',
@@ -40,6 +43,8 @@ class Order extends Model
         return [
             'seller_id' => 'integer',
             'binance_connection_id' => 'integer',
+            'verification_attempts' => 'integer',
+            'max_verification_attempts' => 'integer',
             'total_usdt' => 'decimal:8',
             'paid_at' => 'datetime',
             'verified_at' => 'datetime',
@@ -87,23 +92,49 @@ class Order extends Model
         return in_array($this->status, [self::STATUS_VERIFICADO, self::STATUS_COMPLETADO], true);
     }
 
+    public function maxVerificationAttempts(): int
+    {
+        return max(1, (int) ($this->max_verification_attempts ?: self::MAX_VERIFICATION_ATTEMPTS));
+    }
+
+    public function verificationAttemptsUsed(): int
+    {
+        return max(0, (int) ($this->verification_attempts ?? 0));
+    }
+
+    public function remainingVerificationAttempts(): int
+    {
+        return max(0, $this->maxVerificationAttempts() - $this->verificationAttemptsUsed());
+    }
+
+    public function hasExhaustedVerificationAttempts(): bool
+    {
+        return ! $this->isPaid() && $this->remainingVerificationAttempts() <= 0;
+    }
+
     public function canSubmitVerification(): bool
     {
-        return in_array($this->status, [
-            self::STATUS_PENDIENTE_PAGO,
-            self::STATUS_PENDIENTE_VERIFICACION,
-            self::STATUS_PAGO_RECIBIDO,
-            self::STATUS_RECHAZADO,
-        ], true);
+        return ! $this->isPaid()
+            && ! $this->hasExhaustedVerificationAttempts()
+            && in_array($this->status, [
+                self::STATUS_PENDIENTE_PAGO,
+                self::STATUS_PENDIENTE_VERIFICACION,
+                self::STATUS_PAGO_RECIBIDO,
+                self::STATUS_RECHAZADO,
+            ], true);
     }
 
     public function paymentStatusLabel(): string
     {
         return match ($this->status) {
-            self::STATUS_VERIFICADO, self::STATUS_COMPLETADO => 'Pago verificado',
+            self::STATUS_VERIFICADO, self::STATUS_COMPLETADO => 'Verificado',
             self::STATUS_PAGO_RECIBIDO => 'Pago recibido',
             self::STATUS_VERIFICANDO => 'Verificando pago',
-            self::STATUS_PENDIENTE_VERIFICACION => 'Pendiente de verificación',
+            self::STATUS_PENDIENTE_VERIFICACION => match ($this->latestVerificationRequest?->verification_outcome) {
+                PaymentVerificationRequest::OUTCOME_NO_PAYMENTS => 'No confirmado (Sin pago)',
+                PaymentVerificationRequest::OUTCOME_UNCONFIRMED => 'Pago aún no confirmado',
+                default => 'No verificado',
+            },
             self::STATUS_RECHAZADO => 'No verificado',
             self::STATUS_CANCELADO => 'Cancelado',
             default => 'Pendiente de pago',
