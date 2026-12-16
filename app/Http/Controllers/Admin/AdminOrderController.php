@@ -92,7 +92,7 @@ class AdminOrderController extends Controller
             abort(404);
         }
 
-        if (! $verificationRequest->hasReceiptImage() || ! Storage::disk('local')->exists($verificationRequest->receipt_image_path)) {
+        if (! $verificationRequest->isApproved() || ! $verificationRequest->hasReceiptImage() || ! Storage::disk('local')->exists($verificationRequest->receipt_image_path)) {
             abort(404);
         }
 
@@ -110,6 +110,10 @@ class AdminOrderController extends Controller
 
         if ($order->isPaid()) {
             return redirect()->route('admin.orders.show', $order)->with('info', 'Este pedido ya está marcado como VERIFICADO.');
+        }
+
+        if ($order->isCancelled()) {
+            return redirect()->route('admin.orders.show', $order)->with('info', 'Este pedido está CANCELADO y no admite nuevas verificaciones.');
         }
 
         $pending = PaymentVerificationRequest::query()
@@ -271,6 +275,7 @@ class AdminOrderController extends Controller
         DB::transaction(function () use ($order, $reason): void {
             $order->update([
                 'status' => Order::STATUS_CANCELADO,
+                'cancelled_at' => $order->cancelled_at ?? now(),
                 'verification_notes' => $reason !== '' ? $reason : 'Cancelado manualmente por el administrador.',
             ]);
 
@@ -519,7 +524,7 @@ class AdminOrderController extends Controller
                         'title' => $isSuccess ? '¡Pago exitoso y verificado!' : 'Error en la verificación',
                         'message' => $isSuccess
                             ? "Pedido {$order?->order_number} ({$vr->user?->email}) verificado con código {$vr->submitted_code}."
-                            : "Pedido {$order?->order_number} ({$vr->user?->email}) no coincidió en el primer intento: " . ($vr->failure_reason ?: 'Código inválido o monto no coincidente.'),
+                            : "Pedido {$order?->order_number} ({$vr->user?->email}) no coincidió en el primer intento: " . ($vr->result_message ?: $vr->failure_reason ?: 'Código inválido o monto no coincidente.'),
                         'order_url' => route('admin.orders.show', $vr->order_id),
                     ];
                 })

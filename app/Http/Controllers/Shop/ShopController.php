@@ -459,7 +459,7 @@ class ShopController extends Controller
             $maxAttempts = $lockedOrder->maxVerificationAttempts();
             $currentAttempts = $lockedOrder->verificationAttemptsUsed();
 
-            if ($currentAttempts >= $maxAttempts) {
+            if ($lockedOrder->isCancelled() || $currentAttempts >= $maxAttempts) {
                 return ['state' => 'exhausted', 'order' => $lockedOrder];
             }
 
@@ -490,13 +490,15 @@ class ShopController extends Controller
         $attemptNumber = (int) $reservation['attempt_number'];
         $maxAttempts = (int) $reservation['max_attempts'];
         $order = $reservation['order'];
+        $tempReceiptPath = null;
 
         try {
-            // Almacenar la captura original en disco PRIVADO vinculada únicamente a esta solicitud de verificación
+            // Almacenar únicamente de forma temporal en ocr-temp durante el análisis;
+            // solo se conservará de manera permanente si la verificación resulta exitosa.
             $extension = strtolower($file->getClientOriginalExtension() ?: 'png');
-            $storedFilename = "receipt_order_{$order->id}_" . now()->format('YmdHis') . '_' . Str::random(10) . ".{$extension}";
-            $receiptPath = $file->storeAs("order-receipts/order-{$order->id}", $storedFilename, 'local');
-            $absoluteReceiptPath = Storage::disk('local')->path($receiptPath);
+            $tempFilename = "temp_receipt_order_{$order->id}_" . now()->format('YmdHis') . '_' . Str::random(10) . ".{$extension}";
+            $tempReceiptPath = $file->storeAs('ocr-temp', $tempFilename, 'local');
+            $absoluteTempPath = Storage::disk('local')->path($tempReceiptPath);
             $originalName = mb_substr((string) $file->getClientOriginalName(), 0, 240);
 
             $ocrRawText = '';
@@ -505,7 +507,7 @@ class ShopController extends Controller
             $ocrExceptionMessage = null;
 
             try {
-                $analysis = $this->ocrService->analyze($absoluteReceiptPath);
+                $analysis = $this->ocrService->analyze($absoluteTempPath);
                 $ocrRawText = (string) ($analysis['raw_text'] ?? '');
                 $rawFields = is_array($analysis['fields'] ?? null) ? $analysis['fields'] : [];
                 $amountMeta = $this->receiptParser->extractAmountAndCurrency($rawFields);
@@ -520,11 +522,13 @@ class ShopController extends Controller
                 || $ocrOrderId === BinanceReceiptParser::NOT_IDENTIFIED;
 
             if ($orderIdMissing) {
-                $reason = $ocrExceptionMessage
-                    ? 'Error OCR procesando la captura: ' . mb_substr($ocrExceptionMessage, 0, 500)
-                    : 'El OCR no logró identificar un ID de orden legible en el comprobante.';
+                $ocrUnreadable = $ocrExceptionMessage !== null || trim($ocrRawText) === '';
+                $historyMessage = OrderPaymentVerificationService::historyMessageForOutcome(
+                    PaymentVerificationRequest::OUTCOME_UNIDENTIFIED,
+                    $ocrUnreadable
+                );
 
-                DB::transaction(function () use ($request, $order, $receiptPath, $originalName, $ocrRawText, $ocrFields, $reason, $attemptNumber): void {
+                DB::transaction(function () use ($request, $order, $historyMessage, $attemptNumber): void {
                     /** @var Order $lockedOrder */
                     $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
                     if ($lockedOrder->isPaid()) {
@@ -535,26 +539,28 @@ class ShopController extends Controller
                         'order_id' => $lockedOrder->id,
                         'user_id' => $request->user()->id,
                         'submitted_code' => null,
-                        'receipt_image_path' => $receiptPath,
-                        'receipt_original_name' => $originalName,
-                        'ocr_raw_text' => $ocrRawText,
-                        'ocr_extracted_data' => $ocrFields ?: null,
+                        'receipt_image_path' => null,
+                        'receipt_original_name' => null,
+                        'ocr_raw_text' => null,
+                        'ocr_extracted_data' => null,
                         'ocr_order_id' => null,
                         'ocr_comparison_result' => 'unidentified',
                         'attempt_number' => $attemptNumber,
                         'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
                         'verification_outcome' => PaymentVerificationRequest::OUTCOME_UNIDENTIFIED,
-                        'failure_reason' => $reason,
+                        'result_message' => $historyMessage,
+                        'failure_reason' => null,
+                        'verification_payload' => null,
                         'checked_at' => now(),
                     ]);
 
                     $lockedOrder->update([
                         'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                        'verification_notes' => $reason,
+                        'verification_notes' => $historyMessage,
                     ]);
                 });
 
-                $freshOrder = $order->fresh() ?? $order;
+                $freshOrder = $this->applyFailedAttemptOrderState($order, $historyMessage, false, $request);
                 $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_UNIDENTIFIED);
                 $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
 
@@ -575,7 +581,7 @@ class ShopController extends Controller
             /** @var PaymentVerificationRequest|null $verificationRequest */
             $verificationRequest = null;
 
-            DB::transaction(function () use ($request, $order, $ocrOrderId, $receiptPath, $originalName, $ocrRawText, $ocrFields, $attemptNumber, &$verificationRequest): void {
+            DB::transaction(function () use ($request, $order, $ocrOrderId, $ocrRawText, $ocrFields, $attemptNumber, &$verificationRequest): void {
                 /** @var Order $lockedOrder */
                 $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
 
@@ -588,7 +594,15 @@ class ShopController extends Controller
                     ->where('status', PaymentVerificationRequest::STATUS_PENDIENTE)
                     ->update([
                         'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
-                        'failure_reason' => 'Reemplazada por un nuevo comprobante enviado por el usuario.',
+                        'result_message' => OrderPaymentVerificationService::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_MISMATCH),
+                        'submitted_code' => null,
+                        'receipt_image_path' => null,
+                        'receipt_original_name' => null,
+                        'ocr_raw_text' => null,
+                        'ocr_extracted_data' => null,
+                        'ocr_order_id' => null,
+                        'failure_reason' => null,
+                        'verification_payload' => null,
                         'checked_at' => now(),
                     ]);
 
@@ -598,12 +612,14 @@ class ShopController extends Controller
                     'verification_notes' => 'Verificando comprobante OCR directamente contra Binance...',
                 ]);
 
+                // Los datos OCR se mantienen temporalmente en el registro PENDIENTE únicamente mientras
+                // se ejecuta la validación contra Binance; si el intento falla se eliminarán.
                 $verificationRequest = PaymentVerificationRequest::query()->create([
                     'order_id' => $lockedOrder->id,
                     'user_id' => $request->user()->id,
                     'submitted_code' => $ocrOrderId,
-                    'receipt_image_path' => $receiptPath,
-                    'receipt_original_name' => $originalName,
+                    'receipt_image_path' => null,
+                    'receipt_original_name' => null,
                     'ocr_raw_text' => $ocrRawText,
                     'ocr_extracted_data' => $ocrFields,
                     'ocr_order_id' => $ocrOrderId,
@@ -621,7 +637,7 @@ class ShopController extends Controller
             SystemLog::record(
                 'submit_payment_verification',
                 'shop',
-                "Solicitud OCR #{$verificationRequest->attempt_number} enviada para pedido {$order->order_number} (Order ID detectado: {$ocrOrderId}).",
+                "Solicitud OCR #{$verificationRequest->attempt_number} enviada para pedido {$order->order_number}.",
                 $request
             );
 
@@ -630,20 +646,14 @@ class ShopController extends Controller
             $connection = $this->resolveSellerConnection($sellerId, $order->binance_connection_id);
 
             if (! $connection || ! $connection->hasModuleEnabled('pay')) {
-                $connMsg = 'No hay una conexión Binance activa configurada para el vendedor de este producto.';
-                $order->update([
-                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                    'verification_notes' => $connMsg,
-                ]);
-                $verificationRequest->update([
-                    'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
-                    'verification_outcome' => PaymentVerificationRequest::OUTCOME_API_ERROR,
-                    'ocr_comparison_result' => 'api_error',
-                    'failure_reason' => $connMsg,
-                    'checked_at' => now(),
-                ]);
+                $historyMessage = OrderPaymentVerificationService::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $verificationRequest->purgeFailedAttemptData(
+                    PaymentVerificationRequest::OUTCOME_API_ERROR,
+                    $historyMessage,
+                    'api_error'
+                );
 
-                $freshOrder = $order->fresh() ?? $order;
+                $freshOrder = $this->applyFailedAttemptOrderState($order, $historyMessage, false, $request);
                 $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
                 $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
 
@@ -674,21 +684,14 @@ class ShopController extends Controller
             $syncLog = $this->binanceSyncService->syncModule($connection, 'pay', $syncStart, now(), 15, $order->id);
 
             if ($syncLog->status !== SyncLog::STATUS_SUCCESS) {
-                $apiDetail = $syncLog->error_message ?: 'Error temporal de comunicación con Binance.';
-                $order->update([
-                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                    'verification_notes' => $apiDetail,
-                ]);
-                $verificationRequest->update([
-                    'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
-                    'verification_outcome' => PaymentVerificationRequest::OUTCOME_API_ERROR,
-                    'ocr_comparison_result' => 'api_error',
-                    'binance_source' => $consultedSource,
-                    'failure_reason' => $apiDetail,
-                    'checked_at' => now(),
-                ]);
+                $historyMessage = OrderPaymentVerificationService::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
+                $verificationRequest->purgeFailedAttemptData(
+                    PaymentVerificationRequest::OUTCOME_API_ERROR,
+                    $historyMessage,
+                    'api_error'
+                );
 
-                $freshOrder = $order->fresh() ?? $order;
+                $freshOrder = $this->applyFailedAttemptOrderState($order, $historyMessage, false, $request);
                 $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR);
                 $attemptMsg = OrderPaymentVerificationService::customerAttemptMessage($attemptNumber, $maxAttempts);
 
@@ -737,7 +740,39 @@ class ShopController extends Controller
             $outcome = $freshRequest?->verification_outcome ?? ($freshOrder->isPaid()
                 ? PaymentVerificationRequest::OUTCOME_VERIFIED
                 : PaymentVerificationRequest::OUTCOME_MISMATCH);
-            $isVerified = $freshOrder->isPaid();
+            $isVerified = $freshOrder->isPaid() && $freshRequest && $freshRequest->isApproved();
+
+            if ($isVerified) {
+                // Conservar únicamente el comprobante y los datos OCR del intento exitoso
+                $storedFilename = "receipt_order_{$freshOrder->id}_attempt_{$attemptNumber}_" . now()->format('YmdHis') . '_' . Str::random(8) . ".{$extension}";
+                $finalReceiptPath = "order-receipts/order-{$freshOrder->id}/{$storedFilename}";
+
+                if ($tempReceiptPath && Storage::disk('local')->exists($tempReceiptPath)) {
+                    Storage::disk('local')->move($tempReceiptPath, $finalReceiptPath);
+                    $tempReceiptPath = null;
+                }
+
+                $freshRequest->update([
+                    'receipt_image_path' => $finalReceiptPath,
+                    'receipt_original_name' => $originalName,
+                    'result_message' => OrderPaymentVerificationService::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_VERIFIED),
+                ]);
+            } else {
+                // En cualquier intento fallido, eliminar datos OCR/imagen/procesamiento innecesarios
+                // y dejar únicamente el resultado breve del intento.
+                $historyMessage = OrderPaymentVerificationService::historyMessageForOutcome($outcome);
+                if ($freshRequest) {
+                    $freshRequest->purgeFailedAttemptData(
+                        $outcome,
+                        $historyMessage,
+                        $freshRequest->ocr_comparison_result
+                    );
+                }
+
+                $freshOrder = $this->applyFailedAttemptOrderState($freshOrder, $historyMessage, true, $request);
+            }
+
+            $freshOrder = $order->fresh() ?? $freshOrder;
             $outcomeMsg = OrderPaymentVerificationService::customerMessageForOutcome($outcome);
             $responseMsg = $isVerified
                 ? $outcomeMsg
@@ -764,14 +799,78 @@ class ShopController extends Controller
         } catch (Throwable $e) {
             $current = $order->fresh();
             if ($current && $current->status === Order::STATUS_VERIFICANDO) {
-                $current->update([
-                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
-                    'verification_notes' => 'Error inesperado durante la verificación del comprobante.',
-                ]);
+                $this->applyFailedAttemptOrderState(
+                    $current,
+                    'Error inesperado durante la verificación del comprobante.',
+                    false,
+                    $request
+                );
+            }
+
+            if (isset($verificationRequest) && $verificationRequest instanceof PaymentVerificationRequest) {
+                $reqCurrent = $verificationRequest->fresh();
+                if ($reqCurrent && ! $reqCurrent->isApproved()) {
+                    $reqCurrent->purgeFailedAttemptData(
+                        PaymentVerificationRequest::OUTCOME_API_ERROR,
+                        OrderPaymentVerificationService::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR),
+                        'api_error'
+                    );
+                }
             }
 
             throw $e;
+        } finally {
+            if ($tempReceiptPath !== null && Storage::disk('local')->exists($tempReceiptPath)) {
+                Storage::disk('local')->delete($tempReceiptPath);
+            }
         }
+    }
+
+    private function applyFailedAttemptOrderState(
+        Order $order,
+        string $historyMessage,
+        bool $preserveExistingNotes,
+        Request $request
+    ): Order {
+        return DB::transaction(function () use ($order, $historyMessage, $preserveExistingNotes, $request): Order {
+            /** @var Order $lockedOrder */
+            $lockedOrder = Order::query()->whereKey($order->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedOrder->isPaid()) {
+                return $lockedOrder;
+            }
+
+            $maxAttempts = $lockedOrder->maxVerificationAttempts();
+            $attemptsUsed = $lockedOrder->verificationAttemptsUsed();
+
+            if ($attemptsUsed >= $maxAttempts) {
+                $now = $lockedOrder->cancelled_at ?? now();
+                $lockedOrder->update([
+                    'status' => Order::STATUS_CANCELADO,
+                    'cancelled_at' => $now,
+                    'submitted_transaction_code' => null,
+                    'verification_notes' => "Pedido cancelado automáticamente al agotar {$maxAttempts} intentos ({$historyMessage})",
+                ]);
+
+                SystemLog::record(
+                    'auto_cancel_order',
+                    'shop',
+                    "Pedido {$lockedOrder->order_number} cancelado automáticamente tras agotar {$maxAttempts} intentos fallidos.",
+                    $request
+                );
+            } else {
+                $updates = [
+                    'status' => Order::STATUS_PENDIENTE_VERIFICACION,
+                    'submitted_transaction_code' => null,
+                ];
+                if (! $preserveExistingNotes) {
+                    $updates['verification_notes'] = $historyMessage;
+                }
+                $lockedOrder->update($updates);
+            }
+
+            return $lockedOrder->fresh() ?? $lockedOrder;
+        });
     }
 
     private function alreadyPaidResponse(Request $request, Order $order): JsonResponse|RedirectResponse
@@ -807,7 +906,7 @@ class ShopController extends Controller
     }
 
     /**
-     * @return array{attempts_used: int, max_attempts: int, attempts_remaining: int, attempts_exhausted: bool}
+     * @return array{attempts_used: int, max_attempts: int, attempts_remaining: int, attempts_exhausted: bool, is_cancelled: bool, cancelled_at: ?string}
      */
     private function attemptMetaForOrder(Order $order): array
     {
@@ -816,6 +915,8 @@ class ShopController extends Controller
             'max_attempts' => $order->maxVerificationAttempts(),
             'attempts_remaining' => $order->remainingVerificationAttempts(),
             'attempts_exhausted' => $order->hasExhaustedVerificationAttempts(),
+            'is_cancelled' => $order->isCancelled(),
+            'cancelled_at' => $order->cancelled_at?->format('Y-m-d H:i:s'),
         ];
     }
 

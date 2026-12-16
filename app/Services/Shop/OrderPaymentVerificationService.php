@@ -46,6 +46,20 @@ class OrderPaymentVerificationService
         return "Verificación no exitosa. Te quedan {$remaining} intentos.";
     }
 
+    public static function historyMessageForOutcome(?string $outcome, bool $ocrUnreadable = false): string
+    {
+        return match ($outcome) {
+            PaymentVerificationRequest::OUTCOME_VERIFIED => 'Pago verificado correctamente.',
+            PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH => 'El monto del pago no coincide.',
+            PaymentVerificationRequest::OUTCOME_NO_PAYMENTS => 'No se encontraron transferencias al sincronizar con Binance.',
+            PaymentVerificationRequest::OUTCOME_API_ERROR => 'No se pudo sincronizar con Binance.',
+            PaymentVerificationRequest::OUTCOME_UNIDENTIFIED => $ocrUnreadable
+                ? 'No se pudo leer correctamente el comprobante.'
+                : 'No se pudo identificar la información del comprobante.',
+            default => 'El ID de orden no coincide.',
+        };
+    }
+
     /**
      * Normaliza un valor numérico a cadena decimal exacta con 8 decimales sin convertir a float.
      */
@@ -624,6 +638,7 @@ class OrderPaymentVerificationService
             $verificationRequest->update([
                 'status' => PaymentVerificationRequest::STATUS_APROBADA,
                 'verification_outcome' => PaymentVerificationRequest::OUTCOME_VERIFIED,
+                'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_VERIFIED),
                 'ocr_comparison_result' => 'match',
                 'matched_transaction_id' => $transaction->id,
                 'matched_pay_order_id' => $payOrder->id,
@@ -714,6 +729,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_AMOUNT_MISMATCH),
             'ocr_comparison_result' => 'amount_mismatch',
             'binance_order_id' => $payOrder?->merchant_trade_no ?? $request->binance_order_id,
             'binance_transaction_id' => $payOrder?->transaction_id_external ?? $request->binance_transaction_id,
@@ -752,6 +768,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_NO_PAYMENTS,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_NO_PAYMENTS),
             'ocr_comparison_result' => 'no_payments',
             'binance_source' => $binanceSource ?? $request->binance_source,
             'failure_reason' => $reason,
@@ -786,6 +803,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_MISMATCH,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_MISMATCH),
             'ocr_comparison_result' => $comparisonResult,
             'binance_source' => $binanceSource ?? $request->binance_source,
             'failure_reason' => $internalReason,
@@ -819,6 +837,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_UNIDENTIFIED,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_UNIDENTIFIED),
             'ocr_comparison_result' => 'unidentified',
             'binance_source' => $binanceSource ?? $request->binance_source,
             'failure_reason' => $internalReason,
@@ -853,6 +872,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_UNCONFIRMED,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_UNCONFIRMED),
             'ocr_comparison_result' => $comparisonResult,
             'binance_source' => $binanceSource ?? $request->binance_source,
             'failure_reason' => $internalReason,
@@ -886,6 +906,7 @@ class OrderPaymentVerificationService
         $request->update([
             'status' => PaymentVerificationRequest::STATUS_RECHAZADA,
             'verification_outcome' => PaymentVerificationRequest::OUTCOME_API_ERROR,
+            'result_message' => self::historyMessageForOutcome(PaymentVerificationRequest::OUTCOME_API_ERROR),
             'ocr_comparison_result' => 'api_error',
             'binance_source' => $binanceSource ?? $request->binance_source,
             'failure_reason' => $internalReason,

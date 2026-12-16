@@ -162,21 +162,27 @@ class VerificationAttemptLimitTest extends TestCase
         $this->assertSame(2, $order1->fresh()->verificationAttemptsUsed());
         $this->assertSame(1, $order1->fresh()->remainingVerificationAttempts());
 
-        // Escenario 3: Tercer intento fallido => quedan 0 y agota intentos
+        // Escenario 3: Tercer intento fallido => quedan 0, agota intentos y cancela automáticamente el pedido
         $this->actingAs($this->customer)->post(route('compras.orders.verify', $order1), [
             'receipt_image' => $this->makeReceiptPng('480000000000000222', '5 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertOk()
             ->assertJsonPath('verified', false)
             ->assertJsonPath('outcome', PaymentVerificationRequest::OUTCOME_MISMATCH)
+            ->assertJsonPath('status', Order::STATUS_CANCELADO)
+            ->assertJsonPath('is_cancelled', true)
             ->assertJsonPath('attempts_used', 3)
             ->assertJsonPath('attempts_remaining', 0)
             ->assertJsonPath('attempts_exhausted', true)
             ->assertJsonPath('message', 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.');
 
-        $this->assertSame(3, $order1->fresh()->verificationAttemptsUsed());
-        $this->assertSame(0, $order1->fresh()->remainingVerificationAttempts());
-        $this->assertTrue($order1->fresh()->hasExhaustedVerificationAttempts());
+        $freshCancelled = $order1->fresh();
+        $this->assertSame(Order::STATUS_CANCELADO, $freshCancelled->status);
+        $this->assertNotNull($freshCancelled->cancelled_at);
+        $this->assertSame(3, $freshCancelled->verificationAttemptsUsed());
+        $this->assertSame(0, $freshCancelled->remainingVerificationAttempts());
+        $this->assertTrue($freshCancelled->hasExhaustedVerificationAttempts());
+        $this->assertFalse($freshCancelled->canSubmitVerification());
         $this->assertSame(3, $order1->verificationRequests()->count());
 
         // Escenario 4: Cuarto intento (tanto por ruta del pedido como manipulando checkout_token) => rechazado 422 sin incrementar contador ni llamar Binance
@@ -204,28 +210,48 @@ class VerificationAttemptLimitTest extends TestCase
         $this->assertSame(3, $order1->fresh()->verificationAttemptsUsed());
         $this->assertSame(3, $order1->verificationRequests()->count());
 
-        // Escenario 5: Recargar la página conserva el contador y bloquea el formulario en UI
+        // Escenario 5: Recargar la página conserva el contador, estado CANCELADO y bloquea el formulario en UI
         $this->actingAs($this->customer)
             ->get(route('compras.orders.show', $order1))
             ->assertOk()
-            ->assertSee('Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.')
+            ->assertSee('Pedido cancelado')
+            ->assertSee('Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.')
+            ->assertSee('Si consideras que hubo un error o deseas realizar un reclamo, comunícate con un administrador.')
             ->assertDontSee('id="orderVerifyForm"', false);
 
-        // Escenario 6: Cerrar sesión y volver a entrar conserva el contador y el bloqueo en servidor
+        // La vista de tienda incluye el modal de notificación de cancelación sin datos de contacto ficticios
+        $this->actingAs($this->customer)
+            ->get(route('compras.index'))
+            ->assertOk()
+            ->assertSee('id="orderCancelledNotificationModal"', false)
+            ->assertSee('Pedido cancelado')
+            ->assertSee('Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.')
+            ->assertSee('Si consideras que hubo un error o deseas realizar un reclamo, comunícate con un administrador.')
+            ->assertDontSee('whatsapp', false);
+
+        // Escenario 6: Cerrar sesión y volver a entrar conserva el contador, estado CANCELADO y el bloqueo en servidor
         $this->actingAs($this->customer)->post(route('logout'))->assertRedirect();
         $this->assertGuest();
 
         $this->actingAs($this->customer)
             ->get(route('compras.orders.show', $order1))
             ->assertOk()
-            ->assertSee('Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.')
+            ->assertSee('Pedido cancelado')
+            ->assertSee('Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.')
             ->assertDontSee('id="orderVerifyForm"', false);
 
         $this->actingAs($this->customer)->post(route('compras.orders.verify', $order1), [
             'receipt_image' => $this->makeReceiptPng('480000000000000999', '5 USDT'),
         ], ['Accept' => 'application/json'])
             ->assertStatus(422)
+            ->assertJsonPath('is_cancelled', true)
             ->assertJsonPath('attempts_exhausted', true);
+
+        // El administrador no puede reintentar verificación sobre un pedido cancelado, pero conserva todo su historial y fecha cancelación
+        $this->actingAs($this->admin)->post(route('admin.orders.retry', $order1))
+            ->assertRedirect(route('admin.orders.show', $order1));
+        $this->assertSame(Order::STATUS_CANCELADO, $order1->fresh()->status);
+        $this->assertSame(3, $order1->verificationRequests()->count());
 
         // Escenario 7: Un pedido nuevo comienza con sus propios 3 intentos
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $this->product->id, 'quantity' => 1]);
@@ -278,6 +304,8 @@ class VerificationAttemptLimitTest extends TestCase
 
         $this->actingAs($this->admin)->get(route('admin.orders.show', $order1))
             ->assertOk()
+            ->assertSee('Fecha cancelación')
+            ->assertSee($freshCancelled->cancelled_at->format('Y-m-d H:i:s'))
             ->assertSee('Intentos utilizados')
             ->assertSee('3 / 3')
             ->assertSee('Intentos restantes')
@@ -358,6 +386,8 @@ class VerificationAttemptLimitTest extends TestCase
 
         $this->assertSame(200, $respA->getStatusCode());
         $this->assertSame(422, $respB->getStatusCode());
+        $this->assertSame(Order::STATUS_CANCELADO, $order->fresh()->status);
+        $this->assertNotNull($order->fresh()->cancelled_at);
         $this->assertSame(3, $order->fresh()->verificationAttemptsUsed());
         $this->assertSame(0, $order->fresh()->remainingVerificationAttempts());
         $this->assertSame(1, $order->verificationRequests()->count());

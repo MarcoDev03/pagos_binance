@@ -34,6 +34,7 @@ class Order extends Model
         'pay_transaction_id',
         'paid_at',
         'verified_at',
+        'cancelled_at',
         'verification_notes',
         'admin_result_modal_shown',
     ];
@@ -48,6 +49,7 @@ class Order extends Model
             'total_usdt' => 'decimal:8',
             'paid_at' => 'datetime',
             'verified_at' => 'datetime',
+            'cancelled_at' => 'datetime',
             'admin_result_modal_shown' => 'boolean',
         ];
     }
@@ -92,6 +94,11 @@ class Order extends Model
         return in_array($this->status, [self::STATUS_VERIFICADO, self::STATUS_COMPLETADO], true);
     }
 
+    public function isCancelled(): bool
+    {
+        return $this->status === self::STATUS_CANCELADO;
+    }
+
     public function maxVerificationAttempts(): int
     {
         return max(1, (int) ($this->max_verification_attempts ?: self::MAX_VERIFICATION_ATTEMPTS));
@@ -109,7 +116,7 @@ class Order extends Model
 
     public function hasExhaustedVerificationAttempts(): bool
     {
-        return ! $this->isPaid() && $this->remainingVerificationAttempts() <= 0;
+        return ! $this->isPaid() && ($this->isCancelled() || $this->remainingVerificationAttempts() <= 0);
     }
 
     public function canSubmitVerification(): bool

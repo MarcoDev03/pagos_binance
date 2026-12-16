@@ -133,9 +133,20 @@
                         <div id="orderVerifyFeedback" class="alert border-0 small {{ session('error') ? '' : 'd-none' }}" role="alert" style="{{ session('error') ? 'background: rgba(246,70,93,0.14); color: #f6465d;' : '' }}">{{ session('error') }}</div>
 
                         <div id="orderAttemptsExhaustedAlert" class="alert border-0 small mb-0 {{ $attemptsExhausted ? '' : 'd-none' }}" role="alert" style="background: rgba(246,70,93,0.14); color: #f6465d;">
-                            <div class="fw-semibold">
-                                <i class="bi bi-lock-fill me-1"></i>Has agotado los {{ $maxAttempts }} intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.
+                            <div class="fw-bold mb-1">
+                                <i class="bi bi-x-octagon-fill me-1"></i>Pedido cancelado
                             </div>
+                            <div class="mb-1">
+                                Has agotado los {{ $maxAttempts }} intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.
+                            </div>
+                            <div>
+                                Si consideras que hubo un error o deseas realizar un reclamo, comunícate con un administrador.
+                            </div>
+                            @if ($order->cancelled_at)
+                                <div class="mt-2 font-mono-num opacity-75">
+                                    Cancelado: {{ $order->cancelled_at->format('Y-m-d H:i:s') }}
+                                </div>
+                            @endif
                         </div>
 
                         @if (! $attemptsExhausted)
@@ -202,6 +213,30 @@
                     </div>
                 </div>
             @endif
+        </div>
+    </div>
+
+    <div class="modal fade" id="orderCancelledNotificationModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-danger">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title fw-bold text-danger">
+                        <i class="bi bi-x-octagon-fill me-2"></i>Pedido cancelado
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-white mb-2">
+                        Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.
+                    </p>
+                    <p class="small text-secondary mb-0">
+                        Si consideras que hubo un error o deseas realizar un reclamo, comunícate con un administrador.
+                    </p>
+                </div>
+                <div class="modal-footer border-secondary">
+                    <button type="button" class="btn btn-danger btn-sm" data-bs-dismiss="modal">Entendido</button>
+                </div>
+            </div>
         </div>
     </div>
 @endsection
@@ -313,7 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const setBadge = (status) => {
         if (!statusBadgeWrap) return;
         const cls = status === 'VERIFICADO' ? 'badge-soft-success'
-            : status === 'RECHAZADO' ? 'badge-soft-danger'
+            : (status === 'RECHAZADO' || status === 'CANCELADO') ? 'badge-soft-danger'
             : status === 'VERIFICANDO' ? 'badge-soft-info'
             : 'badge-soft-warning';
         statusBadgeWrap.innerHTML = `<span class="badge ${cls} fw-semibold">${status}</span>`;
@@ -398,15 +433,21 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
+    const cancelledNotifEl = document.getElementById('orderCancelledNotificationModal');
+    const cancelledNotifModal = cancelledNotifEl ? new bootstrap.Modal(cancelledNotifEl) : null;
+
     const showPendingRetryOutcome = (outcome, message, data = {}) => {
         if (pollTimer) clearInterval(pollTimer);
-        setBadge('PENDIENTE DE VERIFICACIÓN');
         syncAttemptUI(data);
 
-        if (data.attempts_exhausted) {
-            showFeedback('error', message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.', data.outcome_message || null);
+        if (data.attempts_exhausted || data.is_cancelled || data.status === 'CANCELADO') {
+            setBadge('CANCELADO');
+            showFeedback('error', 'Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.', data.outcome_message || null);
+            cancelledNotifModal?.show();
             return;
         }
+
+        setBadge('PENDIENTE DE VERIFICACIÓN');
 
         if (outcome === 'api_error') {
             showFeedback('warning', message || 'No se pudo consultar Binance. Inténtalo nuevamente', data.outcome_message || null);
@@ -473,12 +514,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             if (!resp.ok) {
-                setBadge('PENDIENTE DE VERIFICACIÓN');
                 syncAttemptUI(data);
-                if (data.attempts_exhausted) {
-                    showFeedback('error', data.message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.');
+                if (data.attempts_exhausted || data.is_cancelled || data.status === 'CANCELADO') {
+                    setBadge('CANCELADO');
+                    showFeedback('error', 'Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.');
                     return;
                 }
+                setBadge('PENDIENTE DE VERIFICACIÓN');
                 showFeedback('error', data.errors?.receipt_image?.[0] || data.message || 'No se pudo procesar el comprobante.');
                 setControlsEnabled(true);
                 return;

@@ -18,7 +18,7 @@
                     <label class="form-label">Estado del pedido</label>
                     <select name="status" class="form-select form-select-sm">
                         <option value="">Todos</option>
-                        @foreach (['PENDIENTE DE PAGO', 'PENDIENTE DE VERIFICACIÓN', 'VERIFICANDO', 'VERIFICADO', 'RECHAZADO'] as $st)
+                        @foreach (['PENDIENTE DE PAGO', 'PENDIENTE DE VERIFICACIÓN', 'VERIFICANDO', 'VERIFICADO', 'RECHAZADO', 'CANCELADO'] as $st)
                             <option value="{{ $st }}" {{ request('status') === $st ? 'selected' : '' }}>{{ $st }}</option>
                         @endforeach
                     </select>

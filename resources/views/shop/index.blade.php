@@ -369,6 +369,32 @@
             </div>
         </div>
     </div>
+
+    {{-- Modal de notificación: Pedido cancelado automáticamente tras 3 intentos fallidos --}}
+    <div class="modal fade" id="orderCancelledNotificationModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-danger">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title fw-bold text-danger">
+                        <i class="bi bi-x-octagon-fill me-2"></i>Pedido cancelado
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-white mb-2">
+                        Has agotado los 3 intentos disponibles para verificar tu pago. Por este motivo, tu pedido ha sido cancelado automáticamente.
+                    </p>
+                    <p class="small text-secondary mb-0">
+                        Si consideras que hubo un error o deseas realizar un reclamo, comunícate con un administrador.
+                    </p>
+                </div>
+                <div class="modal-footer border-secondary">
+                    <a href="#" id="cancelledModalDetailLink" class="btn btn-dark-outline btn-sm">Ver pedido</a>
+                    <button type="button" class="btn btn-danger btn-sm" data-bs-dismiss="modal">Entendido</button>
+                </div>
+            </div>
+        </div>
+    </div>
 @endsection
 
 @push('scripts')
@@ -380,6 +406,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!payBtn || !modalEl) return;
 
     const modal = new bootstrap.Modal(modalEl);
+    const cancelledNotifEl = document.getElementById('orderCancelledNotificationModal');
+    const cancelledNotifModal = cancelledNotifEl ? new bootstrap.Modal(cancelledNotifEl) : null;
     const stepPayment = document.getElementById('modalStepPayment');
     const stepVerify = document.getElementById('modalStepVerify');
     const stepError = document.getElementById('modalStepError');
@@ -391,6 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentDetailUrl = '';
     let currentCheckoutToken = '';
     let modalCreatedOrder = false;
+    let suppressReloadOnHide = false;
     let errorAutoCloseTimer = null;
     let statusPollTimer = null;
 
@@ -580,6 +609,14 @@ document.addEventListener('DOMContentLoaded', () => {
             stepDone.classList.add('d-none');
             stepVerify.classList.remove('d-none');
             showAlert('error', data.message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.', data.outcome_message || null);
+
+            if (cancelledNotifModal) {
+                const detailLink = document.getElementById('cancelledModalDetailLink');
+                if (detailLink) detailLink.href = data.detail_url || currentDetailUrl || '#';
+                suppressReloadOnHide = true;
+                modal.hide();
+                cancelledNotifModal.show();
+            }
             return;
         }
 
@@ -887,6 +924,16 @@ document.addEventListener('DOMContentLoaded', () => {
     modalEl.addEventListener('hidden.bs.modal', () => {
         stopPolling();
         clearErrorTimer();
+        if (suppressReloadOnHide) {
+            suppressReloadOnHide = false;
+            return;
+        }
+        if (modalCreatedOrder) {
+            window.location.reload();
+        }
+    });
+
+    cancelledNotifEl?.addEventListener('hidden.bs.modal', () => {
         if (modalCreatedOrder) {
             window.location.reload();
         }

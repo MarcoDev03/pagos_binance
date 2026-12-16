@@ -32,6 +32,7 @@ class PaymentVerificationRequest extends Model
         'attempt_number',
         'status',
         'verification_outcome',
+        'result_message',
         'matched_transaction_id',
         'matched_pay_order_id',
         'binance_order_id',
@@ -65,6 +66,53 @@ class PaymentVerificationRequest extends Model
     public function hasReceiptImage(): bool
     {
         return ! empty($this->receipt_image_path);
+    }
+
+    public function isApproved(): bool
+    {
+        return $this->status === self::STATUS_APROBADA;
+    }
+
+    public function displayResultMessage(): string
+    {
+        if (! empty($this->result_message)) {
+            return (string) $this->result_message;
+        }
+
+        return \App\Services\Shop\OrderPaymentVerificationService::historyMessageForOutcome(
+            $this->verification_outcome
+        );
+    }
+
+    public function purgeFailedAttemptData(
+        string $outcome,
+        string $resultMessage,
+        ?string $comparisonResult = null
+    ): void {
+        $this->update([
+            'submitted_code' => null,
+            'receipt_image_path' => null,
+            'receipt_original_name' => null,
+            'ocr_raw_text' => null,
+            'ocr_extracted_data' => null,
+            'ocr_order_id' => null,
+            'ocr_comparison_result' => $comparisonResult ?? $this->ocr_comparison_result,
+            'status' => self::STATUS_RECHAZADA,
+            'verification_outcome' => $outcome,
+            'result_message' => $resultMessage,
+            'matched_transaction_id' => null,
+            'matched_pay_order_id' => null,
+            'binance_order_id' => null,
+            'binance_transaction_id' => null,
+            'verified_amount' => null,
+            'verified_currency' => null,
+            'verified_receiver_id' => null,
+            'binance_source' => null,
+            'failure_reason' => null,
+            'verification_payload' => null,
+            'verified_at' => null,
+            'checked_at' => $this->checked_at ?? now(),
+        ]);
     }
 
     public function order(): BelongsTo

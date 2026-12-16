@@ -52,6 +52,7 @@
                         <dt class="col-5 text-secondary">Fecha compra</dt><dd class="col-7 font-mono-num">{{ $order->created_at?->format('Y-m-d H:i:s') }}</dd>
                         <dt class="col-5 text-secondary">Fecha pago</dt><dd class="col-7 font-mono-num">{{ $order->paid_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
                         <dt class="col-5 text-secondary">Fecha verificación</dt><dd class="col-7 font-mono-num">{{ $order->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
+                        <dt class="col-5 text-secondary">Fecha cancelación</dt><dd class="col-7 font-mono-num">{{ $order->cancelled_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
                         <dt class="col-5 text-secondary">Notas</dt><dd class="col-7">{{ $order->verification_notes ?? '—' }}</dd>
                     </dl>
                 </div>
@@ -113,166 +114,152 @@
 
             <div class="bn-card mb-4">
                 <div class="bn-card-header">
-                    <h2 class="bn-card-title">Historial de solicitudes y comprobantes OCR</h2>
+                    <div>
+                        <h2 class="bn-card-title mb-1">Historial de verificaciones</h2>
+                        <div class="small text-secondary font-mono-num">
+                            PEDIDO: {{ $order->order_number }} · Intentos realizados: {{ $order->verificationAttemptsUsed() }}/{{ $order->maxVerificationAttempts() }}
+                        </div>
+                    </div>
                     <span class="badge {{ $order->hasExhaustedVerificationAttempts() ? 'badge-soft-danger' : 'badge-soft-info' }} font-mono-num">
-                        {{ $order->verificationAttemptsUsed() }}/{{ $order->maxVerificationAttempts() }} intentos
+                        {{ $order->verificationAttemptsUsed() }}/{{ $order->maxVerificationAttempts() }}
                     </span>
                 </div>
                 <div class="bn-card-body">
-                    @forelse ($order->verificationRequests as $vr)
+                    @php
+                        $historyAttempts = $order->verificationRequests->sortBy('attempt_number');
+                    @endphp
+                    @forelse ($historyAttempts as $vr)
                         @php
-                            $ocrData = is_array($vr->ocr_extracted_data) ? $vr->ocr_extracted_data : [];
-                            $crossAmounts = is_array($vr->verification_payload['cross_amount_validation'] ?? null)
-                                ? $vr->verification_payload['cross_amount_validation']
-                                : null;
-                            $fmtNum = static fn (?string $val, ?string $curr): string => $val !== null
-                                ? ((rtrim(rtrim($val, '0'), '.') ?: '0') . ' ' . ($curr ?: 'USDT'))
-                                : '—';
-                            $ocrCrossLabel = $crossAmounts
-                                ? ($crossAmounts['ocr_display'] ?? 'No identificado')
-                                : ($ocrData['amount'] ?? 'No identificado');
-                            $binanceCrossLabel = $crossAmounts
-                                ? $fmtNum($crossAmounts['binance_amount'] ?? null, $crossAmounts['binance_currency'] ?? null)
-                                : ($vr->verified_amount !== null ? $fmtNum((string) $vr->verified_amount, $vr->verified_currency) : '—');
-                            $orderCrossLabel = $crossAmounts
-                                ? $fmtNum($crossAmounts['order_total'] ?? null, $crossAmounts['order_currency'] ?? null)
-                                : $fmtNum((string) $order->total_usdt, $order->currency ?: 'USDT');
-                            $comparisonLabel = match ($vr->ocr_comparison_result) {
-                                'match' => 'Coincide',
-                                'mismatch' => 'No coincide',
-                                'no_payments' => 'Sin pagos recientes',
-                                'unidentified' => 'No identificado',
-                                'duplicate' => 'Transacción duplicada',
-                                'amount_mismatch' => 'Importe diferente',
-                                'currency_mismatch' => 'Moneda diferente',
-                                'receiver_mismatch' => 'Destinatario distinto',
-                                'unconfirmed' => 'Aún no confirmado',
-                                'api_error' => 'Error de conexión Binance',
-                                default => $vr->verification_outcome ?? 'Pendiente',
-                            };
+                            $attemptTimestamp = ($vr->verified_at ?? $vr->checked_at ?? $vr->created_at)?->format('Y-m-d H:i:s') ?? '—';
+                            $resultText = $vr->displayResultMessage();
                         @endphp
                         <div class="p-3 rounded border border-secondary mb-2" style="background: #12161c;">
                             <div class="d-flex justify-content-between align-items-center gap-2 mb-1">
-                                <span class="font-mono-num small text-white">
-                                    {{ $vr->ocr_order_id ?: ($vr->submitted_code ?: 'ID de orden no identificado') }}
-                                </span>
-                                <div class="d-flex align-items-center gap-2">
-                                    @if ($vr->hasReceiptImage() || ! empty($ocrData) || ! empty($vr->ocr_raw_text))
+                                <span class="font-mono-num small fw-bold text-white">INTENTO {{ $vr->attempt_number }}</span>
+                                <x-admin.status-badge :status="$vr->status" />
+                            </div>
+                            <div class="small {{ $vr->isApproved() ? 'text-success fw-semibold' : 'text-warning' }}">
+                                {{ $resultText }}
+                            </div>
+                            <div class="small text-secondary font-mono-num mt-1">
+                                {{ $attemptTimestamp }}
+                            </div>
+
+                            @if ($vr->isApproved())
+                                <div class="d-flex flex-wrap gap-2 mt-2 pt-2 border-top border-secondary">
+                                    @if ($vr->hasReceiptImage())
                                         <button type="button"
-                                            class="btn btn-dark-outline btn-sm py-0 px-2"
+                                            class="btn btn-dark-outline btn-sm py-1 px-2"
                                             data-bs-toggle="modal"
-                                            data-bs-target="#receiptInspectionModal{{ $vr->id }}">
-                                            <i class="bi bi-eye me-1"></i> Ver comprobante
+                                            data-bs-target="#receiptImageModal{{ $vr->id }}">
+                                            <i class="bi bi-image me-1"></i> Ver comprobante
                                         </button>
                                     @endif
-                                    <x-admin.status-badge :status="$vr->status" />
+                                    <button type="button"
+                                        class="btn btn-dark-outline btn-sm py-1 px-2"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#receiptOcrModal{{ $vr->id }}">
+                                        <i class="bi bi-file-earmark-text me-1"></i> Ver información OCR
+                                    </button>
                                 </div>
-                            </div>
-                            <div class="small text-secondary">
-                                Intento #{{ $vr->attempt_number }} · Solicitado: <span class="font-mono-num">{{ $vr->created_at?->format('Y-m-d H:i:s') }}</span>
-                                @if ($vr->checked_at)
-                                    · Revisado: <span class="font-mono-num">{{ $vr->checked_at->format('Y-m-d H:i:s') }}</span>
-                                @endif
-                            </div>
-                            @if ($vr->ocr_comparison_result || $vr->binance_source)
-                                <div class="small text-secondary mt-1">
-                                    Resultado OCR/API: <span class="text-white">{{ $comparisonLabel }}</span>
-                                    @if ($vr->binance_source)
-                                        · Fuente: <span class="font-mono-num">{{ $vr->binance_source }}</span>
-                                    @endif
-                                </div>
-                            @endif
-                            @if ($crossAmounts)
-                                <div class="small font-mono-num text-secondary mt-1">
-                                    Importes → OCR: <span class="text-white">{{ $ocrCrossLabel }}</span> · Binance: <span class="text-white">{{ $binanceCrossLabel }}</span> · Pedido: <span class="text-warning">{{ $orderCrossLabel }}</span>
-                                </div>
-                            @endif
-                            @if ($vr->failure_reason)
-                                <div class="small text-warning mt-1">{{ $vr->failure_reason }}</div>
-                            @endif
-                        </div>
 
-                        @if ($vr->hasReceiptImage() || ! empty($ocrData) || ! empty($vr->ocr_raw_text))
-                            <div class="modal fade" id="receiptInspectionModal{{ $vr->id }}" tabindex="-1" aria-hidden="true">
-                                <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
-                                    <div class="modal-content">
-                                        <div class="modal-header">
-                                            <div>
-                                                <h5 class="modal-title fw-bold text-white">Comprobante e Información OCR · Intento #{{ $vr->attempt_number }}</h5>
-                                                <div class="small text-secondary font-mono-num">Pedido {{ $order->order_number }} · {{ $vr->receipt_original_name ?: 'Captura privada' }}</div>
-                                            </div>
-                                            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
-                                        </div>
-                                        <div class="modal-body">
-                                            <div class="row g-4">
-                                                <div class="col-12 col-lg-5 text-center">
-                                                    <div class="p-3 rounded border border-secondary h-100" style="background: #12161c;">
-                                                        <div class="small fw-semibold text-white mb-2">Captura original recibida</div>
-                                                        @if ($vr->hasReceiptImage())
-                                                            <img src="{{ route('admin.orders.receipt', [$order, $vr]) }}"
-                                                                alt="Comprobante del pedido {{ $order->order_number }}"
-                                                                class="img-fluid rounded border border-secondary"
-                                                                style="max-height: 460px; object-fit: contain;">
-                                                        @else
-                                                            <p class="small text-secondary mb-0">Sin archivo de imagen adjunto.</p>
-                                                        @endif
+                                @php
+                                    $ocrData = is_array($vr->ocr_extracted_data) ? $vr->ocr_extracted_data : [];
+                                    $crossAmounts = is_array($vr->verification_payload['cross_amount_validation'] ?? null)
+                                        ? $vr->verification_payload['cross_amount_validation']
+                                        : null;
+                                    $fmtNum = static fn (?string $val, ?string $curr): string => $val !== null
+                                        ? ((rtrim(rtrim($val, '0'), '.') ?: '0') . ' ' . ($curr ?: 'USDT'))
+                                        : '—';
+                                    $ocrCrossLabel = $crossAmounts
+                                        ? ($crossAmounts['ocr_display'] ?? 'No identificado')
+                                        : ($ocrData['amount'] ?? 'No identificado');
+                                    $binanceCrossLabel = $crossAmounts
+                                        ? $fmtNum($crossAmounts['binance_amount'] ?? null, $crossAmounts['binance_currency'] ?? null)
+                                        : ($vr->verified_amount !== null ? $fmtNum((string) $vr->verified_amount, $vr->verified_currency) : '—');
+                                    $orderCrossLabel = $crossAmounts
+                                        ? $fmtNum($crossAmounts['order_total'] ?? null, $crossAmounts['order_currency'] ?? null)
+                                        : $fmtNum((string) $order->total_usdt, $order->currency ?: 'USDT');
+                                @endphp
+
+                                @if ($vr->hasReceiptImage())
+                                    <div class="modal fade" id="receiptImageModal{{ $vr->id }}" tabindex="-1" aria-hidden="true">
+                                        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+                                            <div class="modal-content">
+                                                <div class="modal-header">
+                                                    <div>
+                                                        <h5 class="modal-title fw-bold text-white">Comprobante verificado · INTENTO {{ $vr->attempt_number }}</h5>
+                                                        <div class="small text-secondary font-mono-num">Pedido {{ $order->order_number }} · {{ $vr->receipt_original_name ?: 'Captura privada' }} · {{ $attemptTimestamp }}</div>
                                                     </div>
+                                                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
                                                 </div>
-                                                <div class="col-12 col-lg-7">
-                                                    <div class="p-3 rounded border border-secondary mb-3" style="background: #12161c;">
-                                                        <h6 class="fw-semibold text-warning mb-2">Datos extraídos por OCR</h6>
-                                                        <dl class="row g-2 small mb-0">
-                                                            <dt class="col-4 text-secondary">Estado</dt><dd class="col-8 text-white">{{ $ocrData['status'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">Importe</dt><dd class="col-8 font-mono-num text-warning">{{ $ocrData['amount'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">Moneda</dt><dd class="col-8 font-mono-num">{{ $ocrData['currency'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">Alias</dt><dd class="col-8">{{ $ocrData['alias'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">UID</dt><dd class="col-8 font-mono-num">{{ $ocrData['uid'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">ID de orden</dt><dd class="col-8 font-mono-num fw-bold text-white">{{ $vr->ocr_order_id ?? ($ocrData['order_id'] ?? 'No identificado') }}</dd>
-                                                            <dt class="col-4 text-secondary">Método de pago</dt><dd class="col-8">{{ $ocrData['payment_method'] ?? 'No identificado' }}</dd>
-                                                            <dt class="col-4 text-secondary">Pagado con</dt><dd class="col-8">{{ $ocrData['paid_with'] ?? 'No identificado' }}</dd>
-                                                        </dl>
-                                                    </div>
-
-                                                    <div class="p-3 rounded border border-secondary mb-3" style="background: #12161c;">
-                                                        <h6 class="fw-semibold text-warning mb-2">Conciliación con Binance</h6>
-                                                        <dl class="row g-2 small mb-0">
-                                                            <dt class="col-4 text-secondary">Resultado</dt><dd class="col-8 text-white">{{ $comparisonLabel }}</dd>
-                                                            <dt class="col-4 text-secondary">Estado final</dt><dd class="col-8"><x-admin.status-badge :status="$vr->status" /></dd>
-                                                            <dt class="col-4 text-secondary">Fuente consultada</dt><dd class="col-8 font-mono-num">{{ $vr->binance_source ?? '—' }}</dd>
-                                                            <dt class="col-4 text-secondary">Order ID Binance</dt><dd class="col-8 font-mono-num">{{ $vr->binance_order_id ?? '—' }}</dd>
-                                                            <dt class="col-4 text-secondary">Transaction ID</dt><dd class="col-8 font-mono-num">{{ $vr->binance_transaction_id ?? '—' }}</dd>
-                                                            <dt class="col-4 text-secondary">Importe OCR (comprobante)</dt><dd class="col-8 font-mono-num">{{ $ocrCrossLabel }}</dd>
-                                                            <dt class="col-4 text-secondary">Importe Binance (API)</dt><dd class="col-8 font-mono-num">{{ $binanceCrossLabel }}</dd>
-                                                            <dt class="col-4 text-secondary">Importe Pedido (Laravel)</dt><dd class="col-8 font-mono-num text-warning">{{ $orderCrossLabel }}</dd>
-                                                            <dt class="col-4 text-secondary">Validación 3 importes</dt><dd class="col-8">
-                                                                @if ($crossAmounts)
-                                                                    <span class="badge {{ ($crossAmounts['all_three_match'] ?? false) ? 'badge-soft-success' : 'badge-soft-danger' }}">
-                                                                        {{ ($crossAmounts['all_three_match'] ?? false) ? 'Coinciden los 3 importes (USDT)' : 'No coinciden' }}
-                                                                    </span>
-                                                                @else
-                                                                    —
-                                                                @endif
-                                                            </dd>
-                                                            <dt class="col-4 text-secondary">Fecha verificación</dt><dd class="col-8 font-mono-num">{{ $vr->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
-                                                        </dl>
-                                                    </div>
-
+                                                <div class="modal-body text-center">
                                                     <div class="p-3 rounded border border-secondary" style="background: #12161c;">
-                                                        <h6 class="fw-semibold text-secondary mb-2">Texto original reconocido por OCR</h6>
-                                                        <pre class="small font-mono-num text-secondary mb-0 p-2 rounded" style="background: #0b0e11; max-height: 180px; overflow-y: auto; white-space: pre-wrap;">{{ $vr->ocr_raw_text ?: 'Sin texto OCR registrado.' }}</pre>
+                                                        <img src="{{ route('admin.orders.receipt', [$order, $vr]) }}"
+                                                            alt="Comprobante verificado del pedido {{ $order->order_number }}"
+                                                            class="img-fluid rounded border border-secondary"
+                                                            style="max-height: 560px; object-fit: contain;">
                                                     </div>
+                                                </div>
+                                                <div class="modal-footer">
+                                                    <button type="button" class="btn btn-dark-outline btn-sm" data-bs-dismiss="modal">Cerrar</button>
                                                 </div>
                                             </div>
                                         </div>
-                                        <div class="modal-footer">
-                                            <button type="button" class="btn btn-dark-outline btn-sm" data-bs-dismiss="modal">Cerrar</button>
+                                    </div>
+                                @endif
+
+                                <div class="modal fade" id="receiptOcrModal{{ $vr->id }}" tabindex="-1" aria-hidden="true">
+                                    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+                                        <div class="modal-content">
+                                            <div class="modal-header">
+                                                <div>
+                                                    <h5 class="modal-title fw-bold text-white">Información OCR · INTENTO {{ $vr->attempt_number }}</h5>
+                                                    <div class="small text-secondary font-mono-num">Pedido {{ $order->order_number }} · Verificado: {{ $attemptTimestamp }}</div>
+                                                </div>
+                                                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                                            </div>
+                                            <div class="modal-body">
+                                                <div class="p-3 rounded border border-secondary mb-3" style="background: #12161c;">
+                                                    <h6 class="fw-semibold text-warning mb-2">Datos recopilados por OCR (Tesseract)</h6>
+                                                    <dl class="row g-2 small mb-0">
+                                                        <dt class="col-5 text-secondary">Estado identificado</dt><dd class="col-7 text-white">{{ $ocrData['status'] ?? 'No identificado' }}</dd>
+                                                        <dt class="col-5 text-secondary">Monto identificado</dt><dd class="col-7 font-mono-num text-warning">{{ $ocrData['amount'] ?? 'No identificado' }}</dd>
+                                                        <dt class="col-5 text-secondary">Order ID identificado</dt><dd class="col-7 font-mono-num fw-bold text-white">{{ $vr->ocr_order_id ?? ($ocrData['order_id'] ?? 'No identificado') }}</dd>
+                                                        <dt class="col-5 text-secondary">Método de pago</dt><dd class="col-7">{{ $ocrData['payment_method'] ?? 'No identificado' }}</dd>
+                                                        <dt class="col-5 text-secondary">Pagado con</dt><dd class="col-7">{{ $ocrData['paid_with'] ?? 'No identificado' }}</dd>
+                                                        <dt class="col-5 text-secondary">Alias</dt><dd class="col-7">{{ $ocrData['alias'] ?? 'No identificado' }}</dd>
+                                                        <dt class="col-5 text-secondary">UID</dt><dd class="col-7 font-mono-num">{{ $ocrData['uid'] ?? 'No identificado' }}</dd>
+                                                    </dl>
+                                                </div>
+
+                                                <div class="p-3 rounded border border-secondary mb-3" style="background: #12161c;">
+                                                    <h6 class="fw-semibold text-warning mb-2">Transacción real confirmada en Binance</h6>
+                                                    <dl class="row g-2 small mb-0">
+                                                        <dt class="col-5 text-secondary">Order ID Binance</dt><dd class="col-7 font-mono-num">{{ $vr->binance_order_id ?? '—' }}</dd>
+                                                        <dt class="col-5 text-secondary">Transaction ID</dt><dd class="col-7 font-mono-num">{{ $vr->binance_transaction_id ?? '—' }}</dd>
+                                                        <dt class="col-5 text-secondary">Importe OCR (comprobante)</dt><dd class="col-7 font-mono-num">{{ $ocrCrossLabel }}</dd>
+                                                        <dt class="col-5 text-secondary">Importe Binance (API)</dt><dd class="col-7 font-mono-num">{{ $binanceCrossLabel }}</dd>
+                                                        <dt class="col-5 text-secondary">Importe Pedido (Laravel)</dt><dd class="col-7 font-mono-num text-warning">{{ $orderCrossLabel }}</dd>
+                                                        <dt class="col-5 text-secondary">Fecha verificación</dt><dd class="col-7 font-mono-num">{{ $vr->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</dd>
+                                                    </dl>
+                                                </div>
+
+                                                <div class="p-3 rounded border border-secondary" style="background: #12161c;">
+                                                    <h6 class="fw-semibold text-secondary mb-2">Texto original reconocido por OCR</h6>
+                                                    <pre class="small font-mono-num text-secondary mb-0 p-2 rounded" style="background: #0b0e11; max-height: 180px; overflow-y: auto; white-space: pre-wrap;">{{ $vr->ocr_raw_text ?: 'Sin texto OCR registrado.' }}</pre>
+                                                </div>
+                                            </div>
+                                            <div class="modal-footer">
+                                                <button type="button" class="btn btn-dark-outline btn-sm" data-bs-dismiss="modal">Cerrar</button>
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
-                            </div>
-                        @endif
+                            @endif
+                        </div>
                     @empty
-                        <p class="small text-secondary mb-0">Sin solicitudes de verificación registradas.</p>
+                        <p class="small text-secondary mb-0">Sin intentos de verificación registrados.</p>
                     @endforelse
                 </div>
             </div>

@@ -349,9 +349,12 @@ class ReceiptPaymentVerificationTest extends TestCase
         $this->assertSame('No confirmado (Sin pago)', $order->fresh()->paymentStatusLabel());
 
         $this->assertSame(
-            'GET /sapi/v1/pay/transactions + GET /sapi/v1/capital/deposit/hisrec',
-            $order->fresh()->latestVerificationRequest->binance_source
+            'No se encontraron transferencias al sincronizar con Binance.',
+            $order->fresh()->latestVerificationRequest->result_message
         );
+        $this->assertNull($order->fresh()->latestVerificationRequest->receipt_image_path);
+        $this->assertNull($order->fresh()->latestVerificationRequest->ocr_raw_text);
+        $this->assertNull($order->fresh()->latestVerificationRequest->ocr_extracted_data);
     }
 
     public function test_6_illegible_or_invalid_receipt_stops_without_binance_query(): void
@@ -372,7 +375,7 @@ class ReceiptPaymentVerificationTest extends TestCase
             ->assertJsonValidationErrors('receipt_image');
         $this->assertSame(0, Order::query()->count());
 
-        // Imagen en blanco / ilegible sin Order ID -> SÍ se registra el pedido como PENDIENTE DE VERIFICACIÓN / No verificado conservando la captura
+        // Imagen en blanco / ilegible -> se registra el intento fallido SIN guardar imagen ni datos OCR
         $blankPath = tempnam(sys_get_temp_dir(), 'blank_') . '.png';
         $blankImg = imagecreatetruecolor(400, 300);
         imagefill($blankImg, 0, 0, imagecolorallocate($blankImg, 255, 255, 255));
@@ -396,7 +399,12 @@ class ReceiptPaymentVerificationTest extends TestCase
         $order = Order::query()->findOrFail($respBlank->json('order_id'));
         $this->assertSame(Order::STATUS_PENDIENTE_VERIFICACION, $order->status);
         $this->assertSame('No verificado', $order->paymentStatusLabel());
-        $this->assertTrue(Storage::disk('local')->exists($order->latestVerificationRequest->receipt_image_path));
+        $failedVr = $order->latestVerificationRequest;
+        $this->assertSame('No se pudo leer correctamente el comprobante.', $failedVr->result_message);
+        $this->assertNull($failedVr->receipt_image_path);
+        $this->assertNull($failedVr->ocr_raw_text);
+        $this->assertNull($failedVr->ocr_extracted_data);
+        $this->assertEmpty(Storage::disk('local')->allFiles('ocr-temp'));
     }
 
     public function test_multi_product_exact_total_rejects_partial_overpaid_and_precision_mismatches_and_approves_exact_3_usdt(): void
@@ -555,20 +563,21 @@ class ReceiptPaymentVerificationTest extends TestCase
             ->assertJsonPath('message', 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.')
             ->assertJsonPath('outcome_message', 'El importe recibido no coincide con el total de la compra');
 
-        // Conservar los 3 comprobantes rechazados + resultados OCR + los 3 importes registrados para revisión en Admin Pedidos
+        // Los 3 intentos fallidos registran únicamente su resultado breve sin conservar imágenes ni datos OCR
         $this->assertSame(3, $order3Usdt->verificationRequests()->count());
         $failedAttempts = $order3Usdt->verificationRequests()->reorder('id', 'asc')->get();
         $failedAttempt1 = $failedAttempts->first();
         $failedAttempt3 = $failedAttempts->last();
         $this->assertSame('amount_mismatch', $failedAttempt1->ocr_comparison_result);
-        $this->assertSame('1.00000000', $failedAttempt1->verified_amount);
-        $this->assertSame('3.00000000', data_get($failedAttempt1->verification_payload, 'cross_amount_validation.ocr_amount'));
-        $this->assertSame('1.00000000', data_get($failedAttempt1->verification_payload, 'cross_amount_validation.binance_amount'));
-        $this->assertSame('3.00000000', data_get($failedAttempt1->verification_payload, 'cross_amount_validation.order_total'));
-        $this->assertFalse(data_get($failedAttempt1->verification_payload, 'cross_amount_validation.all_three_match'));
-        $this->assertSame('4.00000000', $failedAttempt3->verified_amount);
-        $this->assertNotEmpty($failedAttempt1->receipt_image_path);
-        $this->assertSame(Order::STATUS_PENDIENTE_VERIFICACION, $order3Usdt->fresh()->status);
+        $this->assertSame('El monto del pago no coincide.', $failedAttempt1->result_message);
+        $this->assertSame('El monto del pago no coincide.', $failedAttempt3->result_message);
+        $this->assertNull($failedAttempt1->receipt_image_path);
+        $this->assertNull($failedAttempt1->ocr_raw_text);
+        $this->assertNull($failedAttempt1->ocr_extracted_data);
+        $this->assertNull($failedAttempt1->verification_payload);
+        $this->assertEmpty(Storage::disk('local')->allFiles("order-receipts/order-{$order3Usdt->id}"));
+        $this->assertSame(Order::STATUS_CANCELADO, $order3Usdt->fresh()->status);
+        $this->assertNotNull($order3Usdt->fresh()->cancelled_at);
 
         // Nuevo pedido de 3 USDT para validar diferencia decimal mínima, discrepancia OCR vs Binance y aprobación exacta
         $this->actingAs($this->customer)->post(route('compras.cart.add'), ['product_id' => $p1->id, 'quantity' => 1]);
@@ -611,11 +620,10 @@ class ReceiptPaymentVerificationTest extends TestCase
 
         $this->actingAs($this->admin1)->get(route('admin.orders.show', $order3UsdtB))
             ->assertOk()
-            ->assertSee('Importe diferente')
-            ->assertSee('Importe OCR (comprobante)')
-            ->assertSee('Importe Binance (API)')
-            ->assertSee('Importe Pedido (Laravel)')
-            ->assertSee('Ver comprobante');
+            ->assertSee('Historial de verificaciones')
+            ->assertSee('El monto del pago no coincide.')
+            ->assertDontSee('Ver comprobante')
+            ->assertDontSee('Ver información OCR');
 
         // Caso 5 (intento #3): OCR 3 USDT + Binance 3 USDT + Pedido 3 USDT -> los tres coinciden exactamente en USDT => APROBADO
         $this->actingAs($this->customer)->post(route('compras.orders.verify', $order3UsdtB), [
@@ -633,6 +641,14 @@ class ReceiptPaymentVerificationTest extends TestCase
             ->assertJsonPath('message', 'Pago verificado correctamente');
 
         $approvedOrder = $order3UsdtB->fresh();
+        $this->actingAs($this->admin1)->get(route('admin.orders.show', $approvedOrder))
+            ->assertOk()
+            ->assertSee('Pago verificado correctamente.')
+            ->assertSee('Ver comprobante')
+            ->assertSee('Ver información OCR')
+            ->assertSee('Importe OCR (comprobante)')
+            ->assertSee('Importe Binance (API)')
+            ->assertSee('Importe Pedido (Laravel)');
         $this->assertSame(Order::STATUS_VERIFICADO, $approvedOrder->status);
         $this->assertSame(3, $approvedOrder->verificationAttemptsUsed());
         $this->assertTrue(data_get($approvedOrder->latestVerificationRequest->verification_payload, 'cross_amount_validation.all_three_match'));
@@ -797,9 +813,13 @@ class ReceiptPaymentVerificationTest extends TestCase
             'used_at' => null,
         ]);
 
-        // Pedido 2 (ajeno) permanece completamente intacto
+        // Pedido 2 (ajeno) permanece completamente intacto con su intento fallido registrado
         $this->assertDatabaseHas('orders', ['id' => $order2->id]);
-        $this->assertTrue(Storage::disk('local')->exists($order2->latestVerificationRequest->receipt_image_path));
+        $this->assertDatabaseHas('payment_verification_requests', [
+            'id' => $order2->latestVerificationRequest->id,
+            'order_id' => $order2->id,
+        ]);
+        $this->assertNull($order2->latestVerificationRequest->receipt_image_path);
     }
 
     /**
