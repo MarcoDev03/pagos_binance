@@ -98,6 +98,13 @@ class Product extends Model
 
     public function imageUrl(): ?string
     {
-        return $this->image_path ? route('compras.products.image', $this) : null;
+        if (! $this->image_path) {
+            return null;
+        }
+
+        return route('compras.products.image', [
+            'product' => $this,
+            'v' => substr(md5((string) $this->image_path), 0, 10),
+        ]);
     }
 }

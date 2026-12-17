@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Admin\AdminLiveUpdateController;
 use App\Http\Controllers\Admin\AdminOrderController;
 use App\Http\Controllers\Admin\AdminSalesController;
 use App\Http\Controllers\Admin\BalanceController;
@@ -60,6 +61,11 @@ Route::prefix('admin')
         Route::get('/dashboard', [DashboardController::class, 'index'])
             ->middleware('permission:dashboard.view')
             ->name('dashboard');
+
+        Route::get('/live-updates/snapshot', [AdminLiveUpdateController::class, 'snapshot'])
+            ->withoutMiddleware('throttle:admin-panel')
+            ->middleware('throttle:live-poll')
+            ->name('live-updates.snapshot');
 
         // Configuración API de Binance y módulo Binance — Transferencias internas
         Route::prefix('binance')->name('binance.')->group(function (): void {
@@ -220,7 +226,10 @@ Route::prefix('admin')
 
         Route::prefix('orders')->name('orders.')->middleware('permission:orders.manage')->group(function (): void {
             Route::get('/', [AdminOrderController::class, 'index'])->name('index');
-            Route::get('/notifications', [AdminOrderController::class, 'notifications'])->name('notifications');
+            Route::get('/notifications', [AdminOrderController::class, 'notifications'])
+                ->withoutMiddleware('throttle:admin-panel')
+                ->middleware('throttle:live-poll')
+                ->name('notifications');
             Route::post('/notifications/ack', [AdminOrderController::class, 'ackNotifications'])->name('notifications.ack');
             Route::get('/{order}', [AdminOrderController::class, 'show'])->name('show');
             Route::get('/{order}/comprobante/{verificationRequest}', [AdminOrderController::class, 'receiptImage'])->name('receipt');
@@ -261,6 +270,10 @@ Route::prefix('compras')
             Route::post('/checkout', [ShopController::class, 'checkout'])->middleware('throttle:shop-actions')->name('checkout');
             Route::get('/productos/{product}/imagen', [ShopController::class, 'productImage'])->name('products.image');
             Route::get('/qr-binance-pay', [ShopController::class, 'payQrImage'])->name('qr-image');
+            Route::get('/live-updates/snapshot', [ShopController::class, 'liveSnapshot'])
+                ->withoutMiddleware('throttle:shop-panel')
+                ->middleware('throttle:live-poll')
+                ->name('live-updates.snapshot');
         });
 
         Route::middleware('permission:shop.orders.own')->group(function (): void {

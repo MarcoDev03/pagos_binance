@@ -52,6 +52,9 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script src="{{ asset('js/admin.js') }}"></script>
     @auth
+        <script src="{{ asset('js/admin-live-updates.js') }}?v={{ filemtime(public_path('js/admin-live-updates.js')) }}"></script>
+    @endauth
+    @auth
         @if (auth()->user()->hasPermission('orders.manage'))
             {{-- Toast global en parte superior (vistas fuera de Pedidos, duración 3s) --}}
             <div id="adminVerificationToastStack" class="position-fixed top-0 start-50 translate-middle-x p-3" style="z-index: 1090; width: min(94vw, 520px); pointer-events: none;"></div>
@@ -174,6 +177,7 @@
                                         showTopToast(t);
                                     });
                                     ack('toast', fresh.map(t => t.id));
+                                    window.bnTriggerLiveCheck?.();
                                 }
                             }
 
@@ -183,6 +187,7 @@
                                     shownIds.add('m-' + item.id);
                                     showFirstAttemptModal(item);
                                     ack('modal', [item.id]);
+                                    window.bnTriggerLiveCheck?.();
                                 }
                             }
                         } catch (_) {}

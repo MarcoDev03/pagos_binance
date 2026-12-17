@@ -25,6 +25,14 @@ class SynchronizationController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.synchronization.index', $this->buildSyncIndexData($request));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildSyncIndexData(Request $request): array
+    {
         $user = $request->user();
         BinanceConnection::resolveForUser($user, true);
         $connectionIds = BinanceConnection::ownedIdsFor($user);
@@ -45,12 +53,12 @@ class SynchronizationController extends Controller
         $pendingJobsCount = DB::table('jobs')->count();
         $autoSyncEnabled = Setting::getValue('auto_sync_enabled', '1') === '1';
 
-        return view('admin.synchronization.index', [
+        return [
             'connections' => $connections,
             'syncLogs' => $syncLogs,
             'pendingJobsCount' => $pendingJobsCount,
             'autoSyncEnabled' => $autoSyncEnabled,
-        ]);
+        ];
     }
 
     public function run(RunSyncRequest $request): RedirectResponse

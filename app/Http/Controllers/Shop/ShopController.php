@@ -16,6 +16,7 @@ use App\Models\SyncLog;
 use App\Models\SystemLog;
 use App\Services\Binance\BinanceInternalTransferService;
 use App\Services\Binance\BinanceSyncService;
+use App\Services\LiveUpdates\AdminLiveStateService;
 use App\Services\Ocr\BinanceReceiptOcrService;
 use App\Services\Ocr\BinanceReceiptParser;
 use App\Services\Shop\CartService;
@@ -38,6 +39,7 @@ class ShopController extends Controller
     public function __construct(
         private readonly CartService $cartService,
         private readonly BinanceSyncService $binanceSyncService,
+        private readonly AdminLiveStateService $liveStateService,
         private readonly OrderPaymentVerificationService $verificationService,
         private readonly BinanceReceiptOcrService $ocrService,
         private readonly BinanceReceiptParser $receiptParser,
@@ -45,18 +47,10 @@ class ShopController extends Controller
 
     public function index(Request $request): View
     {
-        $products = Product::query()
-            ->active()
-            ->when($request->input('search'), function ($q, $term) {
-                $q->where(fn ($sub) => $sub
-                    ->where('name', 'like', "%{$term}%")
-                    ->orWhere('description', 'like', "%{$term}%")
-                );
-            })
-            ->orderBy('id')
-            ->get();
+        $search = trim((string) $request->input('search', ''));
+        $products = $this->queryCatalogProducts($search);
 
-        $cart = $this->cartService->summary();
+        $cart = $this->cartService->evaluateForShop(true);
         $cartSellerId = $this->resolveSingleSellerIdFromItems($cart['items']);
         $paymentSetting = $this->resolvePaymentSettingForSeller($cartSellerId);
 
@@ -72,6 +66,75 @@ class ShopController extends Controller
             'cart' => $cart,
             'paymentSetting' => $paymentSetting,
             'recentOrders' => $recentOrders,
+            'shopLiveVersion' => $this->liveStateService->versionForShopCatalog($request->user()),
+        ]);
+    }
+
+    public function liveSnapshot(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $sinceVersion = trim((string) $request->query('since_version', ''));
+        $currentVersion = $this->liveStateService->versionForShopCatalog($user);
+
+        if ($sinceVersion !== '' && $sinceVersion === $currentVersion) {
+            return response()->json([
+                'changed' => false,
+                'version' => $currentVersion,
+            ]);
+        }
+
+        $search = trim((string) $request->query('search', ''));
+        $products = $this->queryCatalogProducts($search);
+        $cart = $this->cartService->evaluateForShop(true);
+        $cartSellerId = $this->resolveSingleSellerIdFromItems($cart['items']);
+        $paymentSetting = $this->resolvePaymentSettingForSeller($cartSellerId);
+
+        $recentOrders = Order::query()
+            ->forUser($user->id)
+            ->with(['items', 'latestVerificationRequest'])
+            ->latest('id')
+            ->limit(5)
+            ->get();
+
+        $productsHtml = view('shop.partials.product-cards', [
+            'products' => $products,
+        ])->render();
+
+        $cartHtml = view('shop.partials.cart-card-body', [
+            'cart' => $cart,
+            'paymentSetting' => $paymentSetting,
+        ])->render();
+
+        $recentOrdersHtml = view('shop.partials.recent-orders', [
+            'recentOrders' => $recentOrders,
+        ])->render();
+
+        $cartHash = md5(json_encode([
+            'items' => collect($cart['items'])->map(fn (array $row) => [
+                'id' => $row['product']->id,
+                'name' => $row['product']->name,
+                'qty' => $row['quantity'],
+                'unit_price' => $row['unit_price'],
+                'subtotal' => $row['subtotal'],
+            ])->values()->all(),
+            'unavailable' => $cart['unavailable_items'],
+            'total_usdt' => $cart['total_usdt'],
+            'payment_active' => $paymentSetting ? (bool) $paymentSetting->is_active : true,
+        ]));
+
+        return response()->json([
+            'changed' => true,
+            'version' => $currentVersion,
+            'catalog_count' => $products->count(),
+            'products_html' => $productsHtml,
+            'cart_html' => $cartHtml,
+            'cart_hash' => $cartHash,
+            'cart_items_count' => $cart['total_items'],
+            'cart_raw_count' => $cart['raw_items_count'],
+            'has_unavailable' => $cart['has_unavailable_items'],
+            'notices' => $cart['notices'],
+            'recent_orders_html' => $recentOrdersHtml,
+            'recent_orders_count' => $recentOrders->count(),
         ]);
     }
 
@@ -117,9 +180,9 @@ class ShopController extends Controller
             ->with('success', 'Carrito actualizado.');
     }
 
-    public function removeFromCart(Product $product): RedirectResponse
+    public function removeFromCart(int $product): RedirectResponse
     {
-        $this->cartService->remove($product->id);
+        $this->cartService->remove($product);
 
         return redirect()
             ->route('compras.index')
@@ -137,7 +200,20 @@ class ShopController extends Controller
 
     public function checkout(Request $request): JsonResponse|RedirectResponse
     {
-        $summary = $this->cartService->summary();
+        $summary = $this->cartService->evaluateForShop(true);
+
+        if ($summary['has_unavailable_items']) {
+            $unavailMsg = 'Uno o más productos seleccionados ya no están disponibles. Revisa tu carrito antes de continuar.';
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => $unavailMsg,
+                    'unavailable_items' => $summary['unavailable_items'],
+                    'notices' => $summary['notices'],
+                ], 422);
+            }
+
+            return redirect()->route('compras.index')->with('error', $unavailMsg);
+        }
 
         if (empty($summary['items']) || bccomp($summary['total_usdt'], '0', 8) <= 0) {
             if ($request->expectsJson()) {
@@ -176,17 +252,35 @@ class ShopController extends Controller
 
         // NO crear el pedido aún: solo preparar la sesión previa para el modal de pago.
         // El pedido se registrará únicamente cuando el cliente suba el comprobante y pulse Verificar.
-        $checkoutToken = (string) Str::uuid();
+        $existingSession = Session::get('shop_checkout_session', []);
+        $requestedToken = trim((string) $request->input('checkout_token', ''));
+        $canReuseToken = $request->boolean('confirm_price_change')
+            && $requestedToken !== ''
+            && ($existingSession['token'] ?? '') === $requestedToken;
+
+        $checkoutToken = $canReuseToken ? $requestedToken : (string) Str::uuid();
+        $startedAt = $canReuseToken && ! empty($existingSession['started_at'])
+            ? (string) $existingSession['started_at']
+            : now()->toIso8601String();
+
         Session::put('shop_checkout_session', [
             'token' => $checkoutToken,
-            'started_at' => now()->toIso8601String(),
+            'started_at' => $startedAt,
             'seller_id' => $sellerId,
+            'expected_total_usdt' => $summary['total_usdt'],
         ]);
+
+        $priceNotices = array_values(array_filter(
+            $summary['notices'],
+            fn (array $notice) => ($notice['type'] ?? '') === 'price_changed'
+        ));
 
         $displayPayId = $paymentSetting?->binance_pay_id ?: $paymentSetting?->binance_uid;
 
         if ($request->expectsJson()) {
             return response()->json([
+                'price_changed' => ! empty($priceNotices),
+                'price_notices' => $priceNotices,
                 'order' => [
                     'id' => null,
                     'order_number' => 'Por confirmar al verificar',
@@ -304,7 +398,62 @@ class ShopController extends Controller
                 }
             }
 
-            $summary = $this->cartService->summary();
+            $cartEval = $this->cartService->evaluateForShop(true);
+            if ($cartEval['has_unavailable_items']) {
+                $unavailMsg = 'Uno o más productos seleccionados ya no están disponibles. Revisa tu carrito antes de continuar.';
+                if ($request->expectsJson()) {
+                    return response()->json([
+                        'message' => $unavailMsg,
+                        'unavailable_items' => $cartEval['unavailable_items'],
+                        'notices' => $cartEval['notices'],
+                    ], 422);
+                }
+
+                return redirect()->route('compras.index')->with('error', $unavailMsg);
+            }
+
+            $expectedCheckoutTotal = isset($sessionCheckout['expected_total_usdt'])
+                ? OrderPaymentVerificationService::normalizeDecimal((string) $sessionCheckout['expected_total_usdt'])
+                : null;
+            if ($expectedCheckoutTotal !== null && bccomp($expectedCheckoutTotal, $cartEval['total_usdt'], 8) !== 0) {
+                $confirmedTotal = OrderPaymentVerificationService::normalizeDecimal((string) $request->input('confirmed_total_usdt', ''));
+                $priceConfirmed = $request->boolean('confirm_price_change')
+                    && $confirmedTotal !== null
+                    && bccomp($confirmedTotal, $cartEval['total_usdt'], 8) === 0;
+
+                if ($priceConfirmed) {
+                    $sessionCheckout['expected_total_usdt'] = $cartEval['total_usdt'];
+                    Session::put('shop_checkout_session', $sessionCheckout);
+                } else {
+                    $oldClean = rtrim(rtrim($expectedCheckoutTotal, '0'), '.') ?: '0';
+                    $newClean = rtrim(rtrim($cartEval['total_usdt'], '0'), '.') ?: '0';
+                    $priceMsg = "El importe de uno o más productos cambió (de {$oldClean} USDT a {$newClean} USDT). Confirma el nuevo importe antes de continuar.";
+                    if ($request->expectsJson()) {
+                        return response()->json([
+                            'message' => $priceMsg,
+                            'price_changed' => true,
+                            'requires_price_confirmation' => true,
+                            'old_total_usdt' => $oldClean,
+                            'new_total_usdt' => $newClean,
+                            'expected_total_usdt' => $newClean,
+                            'updated_items' => collect($cartEval['items'])->map(fn (array $row) => [
+                                'product_name' => $row['product']->name,
+                                'quantity' => $row['quantity'],
+                                'unit_price_usdt' => rtrim(rtrim((string) $row['unit_price'], '0'), '.') ?: '0',
+                                'subtotal_usdt' => rtrim(rtrim((string) $row['subtotal'], '0'), '.') ?: '0',
+                            ])->values()->all(),
+                        ], 422);
+                    }
+
+                    return redirect()->route('compras.index')->with('error', $priceMsg);
+                }
+            }
+
+            $summary = [
+                'items' => $cartEval['items'],
+                'total_usdt' => $cartEval['total_usdt'],
+                'total_items' => $cartEval['total_items'],
+            ];
             if (empty($summary['items']) || bccomp($summary['total_usdt'], '0', 8) <= 0) {
                 $emptyMsg = 'Tu carrito está vacío. Agrega al menos un producto antes de verificar tu compra.';
                 if ($request->expectsJson()) {
@@ -994,13 +1143,17 @@ class ShopController extends Controller
         ]);
     }
 
-    public function productImage(Product $product): StreamedResponse
+    public function productImage(Request $request, Product $product): StreamedResponse
     {
         if (empty($product->image_path) || ! Storage::disk('public')->exists($product->image_path)) {
             abort(404);
         }
 
-        return Storage::disk('public')->response($product->image_path);
+        $headers = $request->filled('v')
+            ? ['Cache-Control' => 'public, max-age=31536000, immutable']
+            : ['Cache-Control' => 'no-store, no-cache, must-revalidate'];
+
+        return Storage::disk('public')->response($product->image_path, null, $headers);
     }
 
     public function payQrImage(Request $request): StreamedResponse
@@ -1025,6 +1178,23 @@ class ShopController extends Controller
         }
 
         return Storage::disk('public')->response($setting->qr_image_path);
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Collection<int, Product>
+     */
+    private function queryCatalogProducts(string $search = '')
+    {
+        return Product::query()
+            ->active()
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(fn ($sub) => $sub
+                    ->where('name', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%")
+                );
+            })
+            ->orderBy('id')
+            ->get();
     }
 
     /**

@@ -19,6 +19,14 @@ class DashboardController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.dashboard.index', $this->buildDashboardData($request));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildDashboardData(Request $request): array
+    {
         $dateFrom = $request->input('date_from', now()->subDays(29)->toDateString());
         $dateTo = $request->input('date_to', now()->toDateString());
 
@@ -39,13 +47,13 @@ class DashboardController extends Controller
             ->latest('id')
             ->first();
 
-        return view('admin.dashboard.index', [
+        return [
             'summary' => $summary,
             'dateFrom' => $dateFrom,
             'dateTo' => $dateTo,
             'activeConnection' => $activeConnection,
             'paymentSetting' => $paymentSetting,
             'lastSync' => $lastSync,
-        ]);
+        ];
     }
 }

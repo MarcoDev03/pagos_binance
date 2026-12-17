@@ -14,6 +14,11 @@
 @endsection
 
 @section('content')
+    <div
+        data-live-channel="{{ \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_SYNCHRONIZATION_INDEX }}"
+        data-live-url="{{ route('admin.live-updates.snapshot') }}"
+        data-live-version="{{ app(\App\Services\LiveUpdates\AdminLiveStateService::class)->versionForChannel(auth()->user(), \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_SYNCHRONIZATION_INDEX) }}"
+    >
     <div class="row g-4 mb-4">
         <div class="col-12 col-xl-8">
             <div class="bn-card h-100">
@@ -126,11 +131,11 @@
                     </div>
                     <div class="d-flex justify-content-between mb-2">
                         <span class="text-secondary">Trabajos pendientes en cola</span>
-                        <span class="font-mono-num fw-bold text-warning">{{ $pendingJobsCount }}</span>
+                        <span id="syncPendingJobsCount" class="font-mono-num fw-bold text-warning">{{ $pendingJobsCount }}</span>
                     </div>
                     <div class="d-flex justify-content-between mb-3">
                         <span class="text-secondary">Último registro</span>
-                        <span class="font-mono-num text-secondary">
+                        <span id="syncLastStartedAt" class="font-mono-num text-secondary">
                             {{ $syncLogs->first()?->started_at?->format('Y-m-d H:i') ?? 'Sin historial' }}
                         </span>
                     </div>
@@ -172,7 +177,7 @@
         </div>
     </div>
 
-    <x-admin.data-table title="Historial de sincronizaciones">
+    <x-admin.data-table title="Historial de sincronizaciones" tbody-id="syncLogsTableBody" footer-id="syncLogsTableFooter">
         <x-slot:head>
             <tr>
                 <th>ID</th>
@@ -187,32 +192,18 @@
                 <th>Observación / Error</th>
             </tr>
         </x-slot:head>
-        @forelse ($syncLogs as $log)
-            <tr>
-                <td class="font-mono-num small">#{{ $log->id }}</td>
-                <td class="small">{{ $log->binanceConnection?->name }}</td>
-                <td><span class="badge badge-soft-yellow text-uppercase">{{ $log->module }}</span></td>
-                <td class="font-mono-num small text-secondary">{{ $log->started_at?->format('Y-m-d H:i:s') }}</td>
-                <td class="font-mono-num small text-secondary">{{ $log->finished_at?->format('H:i:s') ?? '-' }}</td>
-                <td class="text-end font-mono-num">{{ $log->records_found }}</td>
-                <td class="text-end font-mono-num text-success">{{ $log->records_inserted }}</td>
-                <td class="text-end font-mono-num text-info">{{ $log->records_updated }}</td>
-                <td><x-admin.status-badge :status="$log->status" /></td>
-                <td class="small text-danger text-break" style="max-width: 280px;">{{ $log->error_message ?: '-' }}</td>
-            </tr>
-        @empty
-            <x-admin.empty-state colspan="10" title="Sin sincronizaciones previas" message="Lanza una sincronización manual para consultar los movimientos recientes de Binance." />
-        @endforelse
+        @include('admin.synchronization.partials.table-rows', ['syncLogs' => $syncLogs])
         <x-slot:footer>
             <x-admin.pagination :paginator="$syncLogs" />
         </x-slot:footer>
     </x-admin.data-table>
+    </div>
 @endsection
 
 @push('scripts')
 <script>
 document.getElementById('refreshSyncStatusBtn')?.addEventListener('click', () => {
-    window.location.reload();
+    window.bnTriggerLiveCheck?.(true);
 });
 </script>
 @endpush

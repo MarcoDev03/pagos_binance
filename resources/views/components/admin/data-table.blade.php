@@ -1,4 +1,4 @@
-@props(['title' => null, 'topScroll' => false])
+@props(['title' => null, 'topScroll' => false, 'tbodyId' => null, 'footerId' => null])
 
 <div class="bn-card">
     @if ($title || isset($actions))
@@ -19,14 +19,14 @@
             <thead>
                 {{ $head }}
             </thead>
-            <tbody>
+            <tbody @if($tbodyId) id="{{ $tbodyId }}" @endif>
                 {{ $slot }}
             </tbody>
         </table>
     </div>
 
     @if (isset($footer))
-        <div class="px-3 py-3 border-top border-secondary">
+        <div @if($footerId) id="{{ $footerId }}" @endif class="px-3 py-3 border-top border-secondary">
             {{ $footer }}
         </div>
     @endif

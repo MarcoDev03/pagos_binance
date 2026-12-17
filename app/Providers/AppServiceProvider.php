@@ -6,6 +6,7 @@ use App\Models\BinanceConnection;
 use App\Models\Setting;
 use App\Models\SyncLog;
 use App\Models\User;
+use App\Services\LiveUpdates\AdminLiveStateService;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Paginator;
@@ -27,7 +28,10 @@ class AppServiceProvider extends ServiceProvider
         Paginator::useBootstrapFive();
 
         RateLimiter::for('admin-panel', fn (Request $request) => Limit::perMinute(120)->by('admin|'.($request->user()?->id ?: $request->ip())));
+        RateLimiter::for('live-poll', fn (Request $request) => Limit::perMinute(300)->by('live|'.($request->user()?->id ?: $request->ip())));
         RateLimiter::for('sync-actions', fn (Request $request) => Limit::perMinute(10)->by('sync|'.($request->user()?->id ?: $request->ip())));
+
+        app(AdminLiveStateService::class)->registerModelHooks();
         RateLimiter::for('shop-panel', fn (Request $request) => Limit::perMinute(120)->by('shop|'.($request->user()?->id ?: $request->ip())));
         RateLimiter::for('shop-actions', fn (Request $request) => Limit::perMinute(30)->by('shop-act|'.($request->user()?->id ?: $request->ip())));
 

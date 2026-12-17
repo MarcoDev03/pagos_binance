@@ -43,189 +43,72 @@
 @endpush
 
 @section('content')
-    <div class="row g-4">
+    <div id="shopLiveNoticeBox" class="alert alert-warning border-0 small mb-3 d-none" role="alert">
+        <div class="d-flex justify-content-between align-items-start gap-2">
+            <div id="shopLiveNoticeList" class="d-grid gap-1"></div>
+            <button type="button" class="btn-close btn-sm" aria-label="Cerrar aviso" onclick="document.getElementById('shopLiveNoticeBox')?.classList.add('d-none')"></button>
+        </div>
+    </div>
+
+    <div class="row g-4"
+         id="shopLiveContainer"
+         data-live-url="{{ route('compras.live-updates.snapshot') }}"
+         data-live-version="{{ $shopLiveVersion ?? '' }}"
+         data-search="{{ request('search', '') }}"
+         data-cart-hash="">
         {{-- Catálogo de productos --}}
         <div class="col-12 col-xl-8">
             <div class="bn-card mb-4">
                 <div class="bn-card-body py-3">
-                    <form method="GET" action="{{ route('compras.index') }}" class="row g-2 align-items-center">
+                    <div class="row g-2 align-items-center">
                         <div class="col">
-                            <input type="text" name="search" value="{{ request('search') }}" class="form-control form-control-sm" placeholder="Buscar producto por nombre o descripción...">
+                            <form method="GET" action="{{ route('compras.index') }}" class="row g-2 align-items-center">
+                                <div class="col">
+                                    <input type="text" name="search" value="{{ request('search') }}" class="form-control form-control-sm" placeholder="Buscar producto por nombre o descripción...">
+                                </div>
+                                <div class="col-auto">
+                                    <button type="submit" class="btn btn-binance btn-sm"><i class="bi bi-search me-1"></i> Buscar</button>
+                                    @if (request('search'))
+                                        <a href="{{ route('compras.index') }}" class="btn btn-dark-outline btn-sm">Limpiar</a>
+                                    @endif
+                                </div>
+                            </form>
                         </div>
                         <div class="col-auto">
-                            <button type="submit" class="btn btn-binance btn-sm"><i class="bi bi-search me-1"></i> Buscar</button>
-                            @if (request('search'))
-                                <a href="{{ route('compras.index') }}" class="btn btn-dark-outline btn-sm">Limpiar</a>
-                            @endif
+                            <span id="shopCatalogCount" class="badge badge-soft-yellow font-mono-num">
+                                {{ $products->count() }} {{ $products->count() === 1 ? 'producto' : 'productos' }}
+                            </span>
                         </div>
-                    </form>
+                    </div>
                 </div>
             </div>
 
-            <div class="row g-3">
-                @forelse ($products as $product)
-                    <div class="col-12 col-md-6">
-                        <div class="bn-card bn-card-hover h-100 d-flex flex-column overflow-hidden">
-                            <div class="shop-product-media">
-                                @if ($product->imageUrl())
-                                    <img src="{{ $product->imageUrl() }}" alt="{{ $product->name }}">
-                                @else
-                                    <div class="text-secondary text-center">
-                                        <i class="bi bi-box-seam fs-1 d-block mb-1"></i>
-                                        <span class="small">Sin imagen</span>
-                                    </div>
-                                @endif
-                            </div>
-
-                            <div class="bn-card-body d-flex flex-column flex-grow-1">
-                                <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-                                    <h2 class="h6 fw-bold text-white mb-0">{{ $product->name }}</h2>
-                                    <span class="badge badge-soft-yellow font-mono-num text-nowrap">
-                                        {{ rtrim(rtrim((string) $product->price_usdt, '0'), '.') }} {{ $product->currency ?: 'USDT' }}
-                                    </span>
-                                </div>
-
-                                @if (! ($product->is_available ?? true))
-                                    <div class="mb-2">
-                                        <x-admin.status-badge status="AGOTADO" />
-                                    </div>
-                                @endif
-
-                                <p class="small text-secondary flex-grow-1 mb-3">
-                                    {{ $product->description ?: 'Producto disponible para compra inmediata mediante Binance.' }}
-                                </p>
-
-                                @if ($product->is_available ?? true)
-                                    <form method="POST" action="{{ route('compras.cart.add') }}" class="d-flex gap-2 align-items-center mt-auto">
-                                        @csrf
-                                        <input type="hidden" name="product_id" value="{{ $product->id }}">
-                                        <input type="number" name="quantity" value="1" min="1" max="99" class="form-control form-control-sm text-center font-mono-num" style="width: 72px;" aria-label="Cantidad">
-                                        <button type="submit" class="btn btn-binance btn-sm flex-grow-1">
-                                            <i class="bi bi-cart-plus me-1"></i> Agregar al carrito
-                                        </button>
-                                    </form>
-                                @else
-                                    <button type="button" class="btn btn-dark-outline btn-sm w-100 mt-auto" disabled>
-                                        <i class="bi bi-slash-circle me-1"></i> Temporalmente agotado
-                                    </button>
-                                @endif
-                            </div>
-                        </div>
-                    </div>
-                @empty
-                    <div class="col-12">
-                        <div class="bn-card p-5 text-center text-secondary">
-                            <i class="bi bi-bag-x fs-1 d-block mb-2"></i>
-                            <div class="fw-semibold text-white">No hay productos activos disponibles</div>
-                            <div class="small mt-1">El administrador puede crear y activar productos desde Gestión de Tienda.</div>
-                        </div>
-                    </div>
-                @endforelse
+            <div class="row g-3" id="shopProductsGrid">
+                @include('shop.partials.product-cards', ['products' => $products])
             </div>
         </div>
 
         {{-- Carrito de compras y últimos pedidos --}}
         <div class="col-12 col-xl-4">
-            <div class="bn-card mb-4">
+            <div class="bn-card mb-4" id="shopCartSection">
                 <div class="bn-card-header">
                     <h2 class="bn-card-title"><i class="bi bi-cart3 text-warning me-2"></i>Carrito de compras</h2>
-                    <span class="badge badge-soft-yellow font-mono-num">{{ $cart['total_items'] }} ítem(s)</span>
+                    <span id="shopCartCountBadge" class="badge badge-soft-yellow font-mono-num">{{ $cart['total_items'] }} ítem(s)</span>
                 </div>
-                <div class="bn-card-body">
-                    @if (! empty($cart['items']))
-                        <div class="d-grid gap-3 mb-3">
-                            @foreach ($cart['items'] as $item)
-                                @php $prod = $item['product']; @endphp
-                                <div class="p-2 rounded border border-secondary" style="background: #12161c;">
-                                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-                                        <div>
-                                            <div class="small fw-semibold text-white">{{ $prod->name }}</div>
-                                            <div class="font-mono-num text-secondary" style="font-size: 0.76rem;">
-                                                {{ rtrim(rtrim($item['unit_price'], '0'), '.') }} USDT c/u
-                                            </div>
-                                        </div>
-                                        <form method="POST" action="{{ route('compras.cart.remove', $prod) }}">
-                                            @csrf
-                                            @method('DELETE')
-                                            <button type="submit" class="btn btn-link btn-sm text-danger p-0" title="Quitar">
-                                                <i class="bi bi-trash"></i>
-                                            </button>
-                                        </form>
-                                    </div>
-
-                                    <div class="d-flex justify-content-between align-items-center gap-2">
-                                        <form method="POST" action="{{ route('compras.cart.update', $prod) }}" class="d-flex align-items-center gap-1">
-                                            @csrf
-                                            @method('PATCH')
-                                            <input type="number" name="quantity" value="{{ $item['quantity'] }}" min="0" max="999" class="form-control form-control-sm text-center font-mono-num" style="width: 68px;">
-                                            <button type="submit" class="btn btn-dark-outline btn-sm py-1 px-2" title="Actualizar cantidad">
-                                                <i class="bi bi-check2"></i>
-                                            </button>
-                                        </form>
-                                        <div class="font-mono-num fw-semibold text-warning small">
-                                            Subtotal: {{ rtrim(rtrim($item['subtotal'], '0'), '.') }} USDT
-                                        </div>
-                                    </div>
-                                </div>
-                            @endforeach
-                        </div>
-
-                        <div class="border-top border-secondary pt-3 mb-3 d-flex justify-content-between align-items-center">
-                            <span class="text-secondary fw-semibold">Total a pagar</span>
-                            <span class="h5 mb-0 font-mono-num fw-bold text-warning">
-                                {{ rtrim(rtrim($cart['total_usdt'], '0'), '.') }} USDT
-                            </span>
-                        </div>
-
-                        <div class="d-grid gap-2">
-                            @if ($paymentSetting && ! $paymentSetting->is_active)
-                                <div class="alert alert-warning py-2 px-3 small mb-1">
-                                    <i class="bi bi-pause-circle me-1"></i> El método de pago Binance se encuentra deshabilitado temporalmente.
-                                </div>
-                                <button type="button" class="btn btn-binance" disabled>
-                                    <i class="bi bi-qr-code-scan me-1"></i> Pago Binance deshabilitado
-                                </button>
-                            @else
-                                <button type="button" id="btnPayCheckout" class="btn btn-binance">
-                                    <i class="bi bi-qr-code-scan me-1"></i> Pagar
-                                </button>
-                            @endif
-                            <form method="POST" action="{{ route('compras.cart.clear') }}">
-                                @csrf
-                                <button type="submit" class="btn btn-dark-outline btn-sm w-100">Vaciar carrito</button>
-                            </form>
-                        </div>
-                    @else
-                        <div class="text-center py-4 text-secondary">
-                            <i class="bi bi-cart fs-2 d-block mb-2 opacity-75"></i>
-                            <div class="small">Tu carrito está vacío. Agrega productos del catálogo para continuar.</div>
-                        </div>
-                    @endif
+                <div class="bn-card-body" id="shopCartCardBody">
+                    @include('shop.partials.cart-card-body', ['cart' => $cart, 'paymentSetting' => $paymentSetting])
                 </div>
             </div>
 
-            @if ($recentOrders->isNotEmpty())
-                <div class="bn-card">
-                    <div class="bn-card-header">
-                        <h3 class="bn-card-title">Tus pedidos recientes</h3>
-                        <a href="{{ route('compras.orders.index') }}" class="small text-warning text-decoration-none">Ver todos</a>
-                    </div>
-                    <div class="list-group list-group-flush">
-                        @foreach ($recentOrders as $ord)
-                            <a href="{{ route('compras.orders.show', $ord) }}" class="list-group-item list-group-item-action bg-transparent border-secondary px-3 py-2">
-                                <div class="d-flex justify-content-between align-items-center">
-                                    <span class="font-mono-num small text-white">{{ $ord->order_number }}</span>
-                                    <x-admin.status-badge :status="$ord->status" />
-                                </div>
-                                <div class="small text-secondary mt-1 d-flex justify-content-between">
-                                    <span class="font-mono-num text-warning">{{ rtrim(rtrim((string) $ord->total_usdt, '0'), '.') }} USDT</span>
-                                    <span class="font-mono-num">{{ $ord->created_at?->format('d/m H:i') }}</span>
-                                </div>
-                            </a>
-                        @endforeach
-                    </div>
+            <div class="bn-card {{ $recentOrders->isEmpty() ? 'd-none' : '' }}" id="shopRecentOrdersCard">
+                <div class="bn-card-header">
+                    <h3 class="bn-card-title">Tus pedidos recientes</h3>
+                    <a href="{{ route('compras.orders.index') }}" class="small text-warning text-decoration-none">Ver todos</a>
                 </div>
-            @endif
+                <div class="list-group list-group-flush" id="shopRecentOrdersList">
+                    @include('shop.partials.recent-orders', ['recentOrders' => $recentOrders])
+                </div>
+            </div>
         </div>
     </div>
 
@@ -318,6 +201,21 @@
                             </p>
                         </div>
 
+                        <div id="modalPriceChangeConfirmBox" class="d-none p-3 rounded border border-warning mb-3" style="background: rgba(245,158,11,0.10);">
+                            <div class="fw-semibold text-warning mb-1">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i>Actualización de importe detectada
+                            </div>
+                            <p class="small text-white mb-2" id="modalPriceChangeText"></p>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button type="button" id="btnConfirmPriceChange" class="btn btn-binance btn-sm">
+                                    <i class="bi bi-check2-circle me-1"></i> Confirmar nuevo importe y continuar
+                                </button>
+                                <button type="button" id="btnReturnToPaymentForPrice" class="btn btn-dark-outline btn-sm">
+                                    Ver QR / ID actualizado
+                                </button>
+                            </div>
+                        </div>
+
                         <form id="verifyCodeForm" enctype="multipart/form-data">
                             <div class="mb-3">
                                 <label for="receiptImageInput" class="form-label">Captura de pantalla del comprobante (JPG, JPEG, PNG)</label>
@@ -401,9 +299,8 @@
 <script>
 document.addEventListener('DOMContentLoaded', () => {
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-    const payBtn = document.getElementById('btnPayCheckout');
     const modalEl = document.getElementById('checkoutPaymentModal');
-    if (!payBtn || !modalEl) return;
+    if (!modalEl) return;
 
     const modal = new bootstrap.Modal(modalEl);
     const cancelledNotifEl = document.getElementById('orderCancelledNotificationModal');
@@ -422,6 +319,42 @@ document.addEventListener('DOMContentLoaded', () => {
     let suppressReloadOnHide = false;
     let errorAutoCloseTimer = null;
     let statusPollTimer = null;
+    let pendingNewPriceConfirmation = null;
+
+    const priceConfirmBox = document.getElementById('modalPriceChangeConfirmBox');
+    const priceConfirmText = document.getElementById('modalPriceChangeText');
+
+    const hidePriceConfirmationBox = () => {
+        pendingNewPriceConfirmation = null;
+        priceConfirmBox?.classList.add('d-none');
+        if (priceConfirmText) priceConfirmText.textContent = '';
+    };
+
+    const renderModalOrderSummary = (order) => {
+        if (!order) return;
+        const totalEl = document.getElementById('modalTotalUsdt');
+        if (totalEl && order.total_usdt !== undefined) {
+            totalEl.textContent = order.total_usdt + ' USDT';
+        }
+        const tbody = document.getElementById('modalSummaryBody');
+        if (tbody && Array.isArray(order.items)) {
+            tbody.innerHTML = '';
+            order.items.forEach(item => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td class="small text-white"></td>
+                    <td class="text-center font-mono-num small"></td>
+                    <td class="text-end font-mono-num small"></td>
+                    <td class="text-end font-mono-num small text-warning"></td>
+                `;
+                tr.children[0].textContent = item.product_name;
+                tr.children[1].textContent = item.quantity;
+                tr.children[2].textContent = item.unit_price_usdt + ' USDT';
+                tr.children[3].textContent = item.subtotal_usdt + ' USDT';
+                tbody.appendChild(tr);
+            });
+        }
+    };
 
     const showAlert = (type, msg, detailMsg = null) => {
         alertBox.className = 'alert border-0 small';
@@ -654,9 +587,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 1200);
     };
 
-    payBtn.addEventListener('click', async () => {
+    document.addEventListener('click', async (event) => {
+        const payBtn = event.target?.closest('#btnPayCheckout');
+        if (!payBtn || payBtn.disabled) return;
+
         payBtn.disabled = true;
         payBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Preparando pago...';
+        window.shopLiveSetPurchaseActive?.(true);
 
         try {
             const resp = await fetch(@json(route('compras.checkout')), {
@@ -671,7 +608,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const data = await resp.json();
             if (!resp.ok) {
-                alert(data.message || 'No se pudieron cargar los datos de pago.');
+                if (typeof window.showShopLiveAlert === 'function') {
+                    window.showShopLiveAlert('error', data.message || 'No se pudieron cargar los datos de pago.');
+                } else {
+                    alert(data.message || 'No se pudieron cargar los datos de pago.');
+                }
+                window.shopLiveSetPurchaseActive?.(false, { forceRefresh: true });
                 return;
             }
 
@@ -686,6 +628,7 @@ document.addEventListener('DOMContentLoaded', () => {
             stopPolling();
             clearErrorTimer();
             hideAlert();
+            hidePriceConfirmationBox();
             updateModalAttempts({ attempts_used: 0, max_attempts: 3, attempts_remaining: 3, attempts_exhausted: false });
             setVerifyControlsEnabled(true);
             resetReceiptSelection();
@@ -698,24 +641,11 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('modalOrderNumber').textContent = order.id
                 ? ('Pedido: ' + order.order_number)
                 : 'Compra por confirmar tras verificar comprobante';
-            document.getElementById('modalTotalUsdt').textContent = order.total_usdt + ' USDT';
+            renderModalOrderSummary(order);
 
-            const tbody = document.getElementById('modalSummaryBody');
-            tbody.innerHTML = '';
-            order.items.forEach(item => {
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td class="small text-white"></td>
-                    <td class="text-center font-mono-num small"></td>
-                    <td class="text-end font-mono-num small"></td>
-                    <td class="text-end font-mono-num small text-warning"></td>
-                `;
-                tr.children[0].textContent = item.product_name;
-                tr.children[1].textContent = item.quantity;
-                tr.children[2].textContent = item.unit_price_usdt + ' USDT';
-                tr.children[3].textContent = item.subtotal_usdt + ' USDT';
-                tbody.appendChild(tr);
-            });
+            if (Array.isArray(data.price_notices) && data.price_notices.length > 0) {
+                showAlert('warning', data.price_notices.map(n => n.message).join(' '));
+            }
 
             const instEl = document.getElementById('modalInstructions');
             if (cfg.instructions) {
@@ -789,8 +719,11 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (err) {
             alert('Error de conexión al preparar los datos de pago.');
         } finally {
-            payBtn.disabled = false;
-            payBtn.innerHTML = '<i class="bi bi-qr-code-scan me-1"></i> Pagar';
+            const livePayBtn = document.getElementById('btnPayCheckout');
+            if (livePayBtn) {
+                livePayBtn.disabled = false;
+                livePayBtn.innerHTML = '<i class="bi bi-qr-code-scan me-1"></i> Pagar';
+            }
         }
     });
 
@@ -868,6 +801,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (currentCheckoutToken) {
                 formData.append('checkout_token', currentCheckoutToken);
             }
+            if (pendingNewPriceConfirmation) {
+                formData.append('confirm_price_change', '1');
+                formData.append('confirmed_total_usdt', pendingNewPriceConfirmation.newTotal);
+            }
 
             const resp = await fetch(currentSubmitUrl, {
                 method: 'POST',
@@ -896,6 +833,23 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             if (!resp.ok) {
+                if (data.requires_price_confirmation) {
+                    pendingNewPriceConfirmation = {
+                        newTotal: data.new_total_usdt || data.expected_total_usdt,
+                        items: data.updated_items || [],
+                    };
+                    if (priceConfirmText) {
+                        priceConfirmText.textContent = data.message || 'El importe cambió durante tu compra. Confirma el nuevo monto para continuar.';
+                    }
+                    priceConfirmBox?.classList.remove('d-none');
+                    renderModalOrderSummary({
+                        total_usdt: data.new_total_usdt || data.expected_total_usdt,
+                        items: data.updated_items || [],
+                    });
+                    showAlert('warning', data.message);
+                    setVerifyControlsEnabled(true);
+                    return;
+                }
                 updateModalAttempts(data);
                 if (data.attempts_exhausted) {
                     showAlert('error', data.message || 'Has agotado los 3 intentos de verificación disponibles para este pedido. Ya no puedes enviar más comprobantes.');
@@ -906,6 +860,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 setVerifyControlsEnabled(true);
                 return;
             }
+
+            hidePriceConfirmationBox();
 
             if (data.status === 'VERIFICANDO') {
                 startStatusPolling();
@@ -921,23 +877,87 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    modalEl.addEventListener('hidden.bs.modal', () => {
-        stopPolling();
-        clearErrorTimer();
-        if (suppressReloadOnHide) {
-            suppressReloadOnHide = false;
-            return;
-        }
-        if (modalCreatedOrder) {
-            window.location.reload();
+    document.getElementById('btnConfirmPriceChange')?.addEventListener('click', async () => {
+        if (!pendingNewPriceConfirmation) return;
+        const confirmedTotal = pendingNewPriceConfirmation.newTotal;
+        const updatedItems = pendingNewPriceConfirmation.items;
+
+        try {
+            const resp = await fetch(@json(route('compras.checkout')), {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({
+                    confirm_price_change: true,
+                    checkout_token: currentCheckoutToken,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                showAlert('error', data.message || 'Uno o más productos cambiaron nuevamente o ya no están disponibles.');
+                return;
+            }
+
+            currentCheckoutToken = data.order?.checkout_token || currentCheckoutToken;
+            renderModalOrderSummary(data.order || { total_usdt: confirmedTotal, items: updatedItems });
+            hidePriceConfirmationBox();
+            showAlert('info', `Nuevo importe confirmado (${data.order?.total_usdt || confirmedTotal} USDT). Pulsa «Verificar pago» para continuar.`);
+        } catch (_) {
+            showAlert('warning', 'No se pudo actualizar la confirmación del importe. Inténtalo nuevamente.');
         }
     });
 
-    cancelledNotifEl?.addEventListener('hidden.bs.modal', () => {
-        if (modalCreatedOrder) {
-            window.location.reload();
+    document.getElementById('btnReturnToPaymentForPrice')?.addEventListener('click', async () => {
+        try {
+            const resp = await fetch(@json(route('compras.checkout')), {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify({
+                    confirm_price_change: true,
+                    checkout_token: currentCheckoutToken,
+                }),
+            });
+            const data = await resp.json();
+            if (resp.ok && data.order) {
+                currentCheckoutToken = data.order.checkout_token || currentCheckoutToken;
+                renderModalOrderSummary(data.order);
+            }
+        } catch (_) {}
+
+        hidePriceConfirmationBox();
+        hideAlert();
+        stepVerify.classList.add('d-none');
+        stepPayment.classList.remove('d-none');
+        document.getElementById('modalTitle').textContent = 'Detalles de la compra';
+    });
+
+    modalEl.addEventListener('hidden.bs.modal', () => {
+        stopPolling();
+        clearErrorTimer();
+        hidePriceConfirmationBox();
+        if (suppressReloadOnHide) {
+            suppressReloadOnHide = false;
+            window.shopLiveSetPurchaseActive?.(true);
+            return;
         }
+        const hadOrder = modalCreatedOrder;
+        modalCreatedOrder = false;
+        window.shopLiveSetPurchaseActive?.(false, { forceRefresh: hadOrder });
+    });
+
+    cancelledNotifEl?.addEventListener('hidden.bs.modal', () => {
+        const hadOrder = modalCreatedOrder;
+        modalCreatedOrder = false;
+        window.shopLiveSetPurchaseActive?.(false, { forceRefresh: hadOrder });
     });
 });
 </script>
+<script src="{{ asset('js/shop-live-updates.js') }}?v={{ @filemtime(public_path('js/shop-live-updates.js')) ?: time() }}" defer></script>
 @endpush

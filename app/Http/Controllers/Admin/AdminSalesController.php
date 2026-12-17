@@ -18,6 +18,14 @@ class AdminSalesController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.sales.index', $this->buildSalesIndexData($request));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildSalesIndexData(Request $request): array
+    {
         $baseQuery = $this->filteredSalesQuery($request);
 
         $sales = (clone $baseQuery)
@@ -33,7 +41,7 @@ class AdminSalesController extends Controller
         $verifiedCount = Order::query()->visibleToAdmin($request->user())->where('status', Order::STATUS_VERIFICADO)->count();
         $averageTicket = $totalCount > 0 ? bcdiv($totalRevenue, (string) $totalCount, 4) : '0';
 
-        return view('admin.sales.index', [
+        return [
             'sales' => $sales,
             'kpis' => [
                 'total_revenue' => $totalRevenue,
@@ -42,7 +50,7 @@ class AdminSalesController extends Controller
                 'verified_count' => $verifiedCount,
                 'average_ticket' => $averageTicket,
             ],
-        ]);
+        ];
     }
 
     public function exportCsv(Request $request): StreamedResponse

@@ -28,6 +28,11 @@
         $charts = $summary['charts'];
         $hasBinanceReceiver = $paymentSetting && ($paymentSetting->hasPayId() || $paymentSetting->hasQrImage());
     @endphp
+    <div
+        data-live-channel="{{ \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_DASHBOARD }}"
+        data-live-url="{{ route('admin.live-updates.snapshot') }}"
+        data-live-version="{{ app(\App\Services\LiveUpdates\AdminLiveStateService::class)->versionForChannel(auth()->user(), \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_DASHBOARD) }}"
+    >
 
     {{-- Filtros de período y estado operativo --}}
     <div class="bn-card mb-4">
@@ -71,7 +76,9 @@
             <x-admin.stat-card
                 label="Total ventas (período)"
                 :value="number_format((float) $kpis['sales_total_usdt'], 2) . ' USDT'"
-                :hint="'Acumulado histórico: ' . number_format((float) $kpis['sales_all_time_usdt'], 2) . ' USDT'"
+                value-id="dashSalesTotal"
+                :sub="'Acumulado histórico: ' . number_format((float) $kpis['sales_all_time_usdt'], 2) . ' USDT'"
+                sub-id="dashSalesAllTime"
                 icon="bi-cash-stack"
                 tone="green"
             />
@@ -80,7 +87,9 @@
             <x-admin.stat-card
                 label="Pedidos pendientes"
                 :value="number_format($kpis['pending_orders_count'])"
-                :hint="$kpis['pending_verification_count'] . ' por verificar pago'"
+                value-id="dashPendingOrders"
+                :sub="$kpis['pending_verification_count'] . ' por verificar pago'"
+                sub-id="dashPendingVerification"
                 icon="bi-hourglass-split"
                 tone="amber"
             />
@@ -89,7 +98,9 @@
             <x-admin.stat-card
                 label="Pedidos pagados / verificados"
                 :value="number_format($kpis['paid_orders_count'])"
-                :hint="$kpis['completed_orders_count'] . ' completado(s) en el período'"
+                value-id="dashPaidOrders"
+                :sub="$kpis['completed_orders_count'] . ' completado(s) en el período'"
+                sub-id="dashCompletedOrders"
                 icon="bi-patch-check"
                 tone="yellow"
             />
@@ -98,7 +109,9 @@
             <x-admin.stat-card
                 label="Productos publicados"
                 :value="number_format($kpis['published_products_count'])"
-                :hint="$kpis['available_products_count'] . ' disponibles de ' . $kpis['total_products_count'] . ' totales'"
+                value-id="dashPublishedProducts"
+                :sub="$kpis['available_products_count'] . ' disponibles de ' . $kpis['total_products_count'] . ' totales'"
+                sub-id="dashAvailableProducts"
                 icon="bi-box-seam"
                 tone="blue"
             />
@@ -161,31 +174,8 @@
                                 <th>Estado</th>
                             </tr>
                         </thead>
-                        <tbody>
-                            @forelse ($summary['latest_orders'] as $ord)
-                                <tr>
-                                    <td class="font-mono-num small">
-                                        @can('orders.manage')
-                                            <a href="{{ route('admin.orders.show', $ord) }}" class="text-white text-decoration-none fw-semibold">
-                                                {{ $ord->order_number }}
-                                            </a>
-                                        @else
-                                            <span class="text-white fw-semibold">{{ $ord->order_number }}</span>
-                                        @endcan
-                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $ord->created_at?->format('Y-m-d H:i') }}</div>
-                                    </td>
-                                    <td class="small">
-                                        <div class="text-white">{{ $ord->user?->name ?? 'Cliente' }}</div>
-                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $ord->items->count() }} producto(s)</div>
-                                    </td>
-                                    <td class="text-end font-mono-num text-warning fw-semibold small">
-                                        {{ rtrim(rtrim((string) $ord->total_usdt, '0'), '.') }} {{ $ord->currency ?: 'USDT' }}
-                                    </td>
-                                    <td><x-admin.status-badge :status="$ord->status" /></td>
-                                </tr>
-                            @empty
-                                <x-admin.empty-state colspan="4" title="Sin pedidos recientes" message="Aún no hay pedidos registrados en la tienda." />
-                            @endforelse
+                        <tbody id="dashLatestOrdersBody">
+                            @include('admin.dashboard.partials.latest-orders-rows', ['latestOrders' => $summary['latest_orders']])
                         </tbody>
                     </table>
                 </div>
@@ -210,26 +200,8 @@
                                 <th>Verificado</th>
                             </tr>
                         </thead>
-                        <tbody>
-                            @forelse ($summary['latest_verified_payments'] as $paidOrder)
-                                <tr>
-                                    <td class="font-mono-num small">
-                                        <span class="text-white fw-semibold">{{ $paidOrder->order_number }}</span>
-                                        <div class="text-secondary" style="font-size: 0.72rem;">{{ $paidOrder->user?->name ?? 'Cliente' }}</div>
-                                    </td>
-                                    <td class="font-mono-num small text-secondary">
-                                        {{ $paidOrder->submitted_transaction_code ?: ($paidOrder->payTransaction?->external_id ?? '—') }}
-                                    </td>
-                                    <td class="text-end font-mono-num text-success fw-semibold small">
-                                        +{{ rtrim(rtrim((string) $paidOrder->total_usdt, '0'), '.') }} {{ $paidOrder->currency ?: 'USDT' }}
-                                    </td>
-                                    <td class="font-mono-num small text-secondary">
-                                        {{ $paidOrder->verified_at?->format('Y-m-d H:i') ?? $paidOrder->paid_at?->format('Y-m-d H:i') ?? '—' }}
-                                    </td>
-                                </tr>
-                            @empty
-                                <x-admin.empty-state colspan="4" title="Sin pagos verificados" message="Cuando un pago de cliente coincida en Binance aparecerá aquí." />
-                            @endforelse
+                        <tbody id="dashLatestPaymentsBody">
+                            @include('admin.dashboard.partials.latest-payments-rows', ['latestVerifiedPayments' => $summary['latest_verified_payments']])
                         </tbody>
                     </table>
                 </div>
@@ -247,23 +219,8 @@
                         <a href="{{ route('admin.logs.index') }}" class="small text-warning text-decoration-none">Ver registro completo</a>
                     @endcan
                 </div>
-                <div class="list-group list-group-flush">
-                    @forelse ($summary['recent_activity'] as $activity)
-                        <div class="list-group-item bg-transparent border-secondary px-3 py-2 d-flex justify-content-between align-items-start gap-3">
-                            <div class="small">
-                                <span class="badge badge-soft-muted me-2">{{ $activity->module }}</span>
-                                <span class="text-white">{{ $activity->description }}</span>
-                            </div>
-                            <div class="text-end text-nowrap small text-secondary font-mono-num" style="font-size: 0.75rem;">
-                                <div>{{ $activity->created_at?->format('d/m H:i') }}</div>
-                                @if ($activity->user)
-                                    <div style="font-size: 0.7rem;">{{ $activity->user->name }}</div>
-                                @endif
-                            </div>
-                        </div>
-                    @empty
-                        <div class="p-4 text-center small text-secondary">Sin actividad reciente registrada.</div>
-                    @endforelse
+                <div id="dashRecentActivityList" class="list-group list-group-flush">
+                    @include('admin.dashboard.partials.recent-activity-list', ['recentActivity' => $summary['recent_activity']])
                 </div>
             </div>
         </div>
@@ -278,22 +235,22 @@
                     <div class="p-2 rounded border border-secondary mb-2" style="background: #12161c;">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="fw-semibold text-white"><i class="bi bi-qr-code text-warning me-1"></i> 1. Binance Pay</span>
-                            <span class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_pay']['count'] ?? 0) }} mov. IN</span>
+                            <span id="dashPmPayCount" class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_pay']['count'] ?? 0) }} mov. IN</span>
                         </div>
                         <div class="d-flex justify-content-between text-secondary">
                             <span>Volumen USDT recibido</span>
-                            <span class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_pay']['usdt_total'] ?? 0), 2) }} USDT</span>
+                            <span id="dashPmPayTotal" class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_pay']['usdt_total'] ?? 0), 2) }} USDT</span>
                         </div>
                     </div>
 
                     <div class="p-2 rounded border border-secondary mb-3" style="background: #12161c;">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="fw-semibold text-white"><i class="bi bi-currency-bitcoin text-warning me-1"></i> 2. Binance (Transfer. internas)</span>
-                            <span class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_internal']['count'] ?? 0) }} mov.</span>
+                            <span id="dashPmInternalCount" class="badge badge-soft-yellow font-mono-num">{{ number_format($pm['binance_internal']['count'] ?? 0) }} mov.</span>
                         </div>
                         <div class="d-flex justify-content-between text-secondary">
                             <span>Volumen USDT recibido</span>
-                            <span class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_internal']['usdt_total'] ?? 0), 2) }} USDT</span>
+                            <span id="dashPmInternalTotal" class="font-mono-num text-success fw-semibold">{{ number_format((float) ($pm['binance_internal']['usdt_total'] ?? 0), 2) }} USDT</span>
                         </div>
                     </div>
 
@@ -307,7 +264,7 @@
                     </div>
                     <div class="d-flex justify-content-between mb-3">
                         <span class="text-secondary">Última sincronización</span>
-                        <span class="font-mono-num text-secondary">{{ $lastSync?->created_at?->format('Y-m-d H:i') ?? 'Nunca' }}</span>
+                        <span id="dashLastSyncText" class="font-mono-num text-secondary">{{ $lastSync?->created_at?->format('Y-m-d H:i') ?? 'Nunca' }}</span>
                     </div>
 
                     <div class="d-grid gap-2">
@@ -331,6 +288,7 @@
             </div>
         </div>
     </div>
+    </div>
 @endsection
 
 @push('scripts')
@@ -338,11 +296,12 @@
 document.addEventListener('DOMContentLoaded', () => {
     const chartText = '#848e9c';
     const gridColor = 'rgba(43, 49, 57, 0.7)';
+    window.bnDashboardCharts = window.bnDashboardCharts || {};
 
     const salesData = @json($charts['daily_sales']);
     const salesCanvas = document.getElementById('chartDailySales');
     if (salesCanvas) {
-        new Chart(salesCanvas, {
+        window.bnDashboardCharts.dailySales = new Chart(salesCanvas, {
             type: 'bar',
             data: {
                 labels: salesData.labels.length ? salesData.labels : ['Sin datos'],
@@ -398,7 +357,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusData = @json($charts['order_statuses']);
     const statusCanvas = document.getElementById('chartOrderStatuses');
     if (statusCanvas) {
-        new Chart(statusCanvas, {
+        window.bnDashboardCharts.orderStatuses = new Chart(statusCanvas, {
             type: 'doughnut',
             data: {
                 labels: statusData.labels.length ? statusData.labels : ['Sin pedidos'],

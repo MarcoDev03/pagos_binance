@@ -21,18 +21,23 @@
 @endsection
 
 @section('content')
+    <div
+        data-live-channel="{{ \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_ORDERS_INDEX }}"
+        data-live-url="{{ route('admin.live-updates.snapshot') }}"
+        data-live-version="{{ app(\App\Services\LiveUpdates\AdminLiveStateService::class)->versionForChannel(auth()->user(), \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_ORDERS_INDEX) }}"
+    >
     <div class="row g-3 mb-4">
         <div class="col-6 col-md-3">
-            <x-admin.stat-card label="Total pedidos" :value="number_format($counts['total'])" icon="bi-cart-check" tone="blue" />
+            <x-admin.stat-card label="Total pedidos" :value="number_format($counts['total'])" value-id="ordersCountTotal" icon="bi-cart-check" tone="blue" />
         </div>
         <div class="col-6 col-md-3">
-            <x-admin.stat-card label="Pend. verificación" :value="number_format($counts['pending_verification'])" icon="bi-hourglass-split" tone="amber" />
+            <x-admin.stat-card label="Pend. verificación" :value="number_format($counts['pending_verification'])" value-id="ordersCountPendingVerification" icon="bi-hourglass-split" tone="amber" />
         </div>
         <div class="col-6 col-md-3">
-            <x-admin.stat-card label="Verificados" :value="number_format($counts['paid'])" icon="bi-patch-check" tone="green" />
+            <x-admin.stat-card label="Verificados" :value="number_format($counts['paid'])" value-id="ordersCountPaid" icon="bi-patch-check" tone="green" />
         </div>
         <div class="col-6 col-md-3">
-            <x-admin.stat-card label="Rechazados / Pend. pago" :value="number_format($counts['rejected'] + $counts['pending_payment'])" icon="bi-x-octagon" tone="red" />
+            <x-admin.stat-card label="Rechazados / Pend. pago" :value="number_format($counts['rejected'] + $counts['pending_payment'])" value-id="ordersCountRejectedPending" icon="bi-x-octagon" tone="red" />
         </div>
     </div>
 
@@ -68,7 +73,7 @@
         </div>
     </div>
 
-    <x-admin.data-table title="Listado de pedidos" :top-scroll="true">
+    <x-admin.data-table title="Listado de pedidos" :top-scroll="true" tbody-id="ordersTableBody" footer-id="ordersTableFooter">
         <x-slot:head>
             <tr>
                 <th>Nº Pedido</th>
@@ -84,61 +89,12 @@
                 <th class="text-end">Acción</th>
             </tr>
         </x-slot:head>
-        @forelse ($orders as $order)
-            <tr>
-                <td class="font-mono-num small text-white">{{ $order->order_number }}</td>
-                <td class="small">
-                    <div class="text-white">{{ $order->user?->name }}</div>
-                    <div class="text-secondary" style="font-size: 0.74rem;">{{ $order->user?->email }}</div>
-                </td>
-                <td class="small">
-                    @foreach ($order->items as $item)
-                        <div>{{ $item->quantity }}x {{ $item->product_name }}</div>
-                    @endforeach
-                </td>
-                <td class="text-end font-mono-num fw-semibold text-warning">{{ rtrim(rtrim((string) $order->total_usdt, '0'), '.') }} {{ $order->currency ?: 'USDT' }}</td>
-                <td class="font-mono-num small">
-                    {{ $order->submitted_transaction_code ?? '—' }}
-                    @if ($order->latestVerificationRequest?->hasReceiptImage())
-                        <span class="badge badge-soft-info ms-1" title="Incluye captura OCR">OCR</span>
-                    @endif
-                </td>
-                <td><x-admin.status-badge :status="$order->status" /></td>
-                <td><x-admin.status-badge :status="$order->paymentStatusLabel()" /></td>
-                <td class="small">
-                    <div class="font-mono-num text-white">{{ $order->verificationAttemptsUsed() }} / {{ $order->maxVerificationAttempts() }}</div>
-                    <div class="text-secondary" style="font-size: 0.74rem;">Restantes: {{ $order->remainingVerificationAttempts() }}</div>
-                    @if ($order->hasExhaustedVerificationAttempts())
-                        <span class="badge badge-soft-danger mt-1">Agotado</span>
-                    @endif
-                </td>
-                <td class="font-mono-num small text-secondary">{{ $order->created_at?->format('Y-m-d H:i:s') }}</td>
-                <td class="font-mono-num small text-secondary">{{ $order->verified_at?->format('Y-m-d H:i:s') ?? '—' }}</td>
-                <td class="text-end text-nowrap">
-                    <div class="d-inline-flex align-items-center justify-content-end gap-1">
-                        <a href="{{ route('admin.orders.show', $order) }}" class="btn btn-dark-outline btn-sm">
-                            <i class="bi bi-eye me-1"></i> Detalle
-                        </a>
-                        <button type="button"
-                            class="btn btn-outline-danger btn-sm btn-delete-order"
-                            data-bs-toggle="modal"
-                            data-bs-target="#deleteOrderModal"
-                            data-delete-url="{{ route('admin.orders.destroy', $order) }}"
-                            data-order-number="{{ $order->order_number }}"
-                            title="Eliminar pedido"
-                            aria-label="Eliminar pedido {{ $order->order_number }}">
-                            <i class="bi bi-trash"></i>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        @empty
-            <x-admin.empty-state colspan="11" title="Sin pedidos registrados" message="Aún no se han realizado compras desde la tienda." />
-        @endforelse
+        @include('admin.orders.partials.table-rows', ['orders' => $orders])
         <x-slot:footer>
             <x-admin.pagination :paginator="$orders" />
         </x-slot:footer>
     </x-admin.data-table>
+    </div>
 
     <div class="modal fade" id="deleteOrderModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
         <div class="modal-dialog modal-dialog-centered modal-sm" style="max-width: 420px;">

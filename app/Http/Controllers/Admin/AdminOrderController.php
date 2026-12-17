@@ -29,6 +29,14 @@ class AdminOrderController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.orders.index', $this->buildOrdersIndexData($request));
+    }
+
+    /**
+     * @return array{orders: \Illuminate\Contracts\Pagination\LengthAwarePaginator, counts: array<string, int>}
+     */
+    public function buildOrdersIndexData(Request $request): array
+    {
         $user = $request->user();
 
         $orders = Order::query()
@@ -63,10 +71,10 @@ class AdminOrderController extends Controller
             'cancelled' => $baseCountQuery()->where('status', Order::STATUS_CANCELADO)->count(),
         ];
 
-        return view('admin.orders.index', [
+        return [
             'orders' => $orders,
             'counts' => $counts,
-        ]);
+        ];
     }
 
     public function show(Request $request, Order $order): View
@@ -413,9 +421,22 @@ class AdminOrderController extends Controller
             ->orderBy('id');
 
         if ($isOrdersView) {
-            // En vistas de Pedidos: siempre entregar notificación de "No hay transacciones recientes"
-            // cuando la consulta real a Binance se completó sin pagos recientes.
-            $toastQuery->where('verification_outcome', PaymentVerificationRequest::OUTCOME_NO_PAYMENTS);
+            // En vistas de Pedidos: entregar "No hay transacciones recientes", el intento que canceló el pedido
+            // automáticamente al agotar 3 intentos y aprobaciones de reintentos (#2/#3), preservando el modal para el 1er intento.
+            $toastQuery->where(function ($q): void {
+                $q->where('verification_outcome', PaymentVerificationRequest::OUTCOME_NO_PAYMENTS)
+                    ->orWhere(function ($cq): void {
+                        $cq->where('status', '!=', PaymentVerificationRequest::STATUS_APROBADA)
+                            ->whereHas('order', fn ($oq) => $oq
+                                ->where('status', Order::STATUS_CANCELADO)
+                                ->whereRaw('payment_verification_requests.attempt_number >= orders.max_verification_attempts')
+                            );
+                    })
+                    ->orWhere(function ($vq): void {
+                        $vq->where('verification_outcome', PaymentVerificationRequest::OUTCOME_VERIFIED)
+                            ->where('attempt_number', '>', 1);
+                    });
+            });
         }
 
         $toasts = $toastQuery
@@ -424,6 +445,29 @@ class AdminOrderController extends Controller
             ->map(function (PaymentVerificationRequest $vr): array {
                 $order = $vr->order;
                 $outcome = $vr->verification_outcome;
+
+                if ($order
+                    && $order->isCancelled()
+                    && $vr->status !== PaymentVerificationRequest::STATUS_APROBADA
+                    && (int) $vr->attempt_number >= $order->maxVerificationAttempts()) {
+                    return [
+                        'id' => $vr->id,
+                        'order_id' => $vr->order_id,
+                        'order_number' => $order->order_number,
+                        'user_name' => $vr->user?->name,
+                        'user_email' => $vr->user?->email,
+                        'total_usdt' => rtrim(rtrim((string) $order->total_usdt, '0'), '.'),
+                        'submitted_code' => $vr->submitted_code,
+                        'attempt_number' => (int) $vr->attempt_number,
+                        'verification_outcome' => $outcome,
+                        'request_status' => $vr->status,
+                        'order_status' => $order->status,
+                        'tone' => 'danger',
+                        'title' => "Pedido cancelado · {$order->order_number}",
+                        'message' => ($vr->user?->email ?? 'Cliente') . ' agotó los ' . $order->maxVerificationAttempts() . ' intentos (' . $vr->displayResultMessage() . ').',
+                        'order_url' => route('admin.orders.show', $vr->order_id),
+                    ];
+                }
 
                 if ($outcome === PaymentVerificationRequest::OUTCOME_NO_PAYMENTS) {
                     return [
@@ -471,6 +515,10 @@ class AdminOrderController extends Controller
                 $statusLabel = $vr->status === PaymentVerificationRequest::STATUS_APROBADA ? 'VERIFICADO'
                     : ($vr->status === PaymentVerificationRequest::STATUS_RECHAZADA ? 'NO COINCIDE' : 'PENDIENTE');
 
+                $titlePrefix = ((int) $vr->attempt_number === 1 && $vr->status !== PaymentVerificationRequest::STATUS_APROBADA)
+                    ? "Nuevo pedido · {$order?->order_number} ({$statusLabel})"
+                    : "Verificación #{$vr->attempt_number} · {$order?->order_number} ({$statusLabel})";
+
                 return [
                     'id' => $vr->id,
                     'order_id' => $vr->order_id,
@@ -484,8 +532,8 @@ class AdminOrderController extends Controller
                     'request_status' => $vr->status,
                     'order_status' => $order?->status,
                     'tone' => $tone,
-                    'title' => "Verificación #{$vr->attempt_number} · {$order?->order_number} ({$statusLabel})",
-                    'message' => ($vr->user?->email ?? 'Usuario') . ' · ' . rtrim(rtrim((string) ($order?->total_usdt ?? '0'), '0'), '.') . ' USDT · Código: ' . $vr->submitted_code,
+                    'title' => $titlePrefix,
+                    'message' => ($vr->user?->email ?? 'Usuario') . ' · ' . rtrim(rtrim((string) ($order?->total_usdt ?? '0'), '0'), '.') . ' USDT · ' . $vr->displayResultMessage(),
                     'order_url' => route('admin.orders.show', $vr->order_id),
                 ];
             })

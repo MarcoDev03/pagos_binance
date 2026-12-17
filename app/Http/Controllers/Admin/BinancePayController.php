@@ -32,6 +32,14 @@ class BinancePayController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.pay.index', $this->buildPayIndexData($request));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildPayIndexData(Request $request): array
+    {
         $user = $request->user();
         $connection = BinanceConnection::resolveForUser($user, true);
         $connectionIds = BinanceConnection::ownedIdsFor($user);
@@ -59,14 +67,14 @@ class BinancePayController extends Controller
             ->latest('id')
             ->first();
 
-        return view('admin.pay.index', [
+        return [
             'transactions' => $transactions,
             'connection' => $connection,
             'filterOptions' => $this->filterService->filterOptions(),
             'orderTypes' => $orderTypes,
             'summary' => $summary,
             'lastPaySync' => $lastPaySync,
-        ]);
+        ];
     }
 
     public function syncNow(Request $request): RedirectResponse

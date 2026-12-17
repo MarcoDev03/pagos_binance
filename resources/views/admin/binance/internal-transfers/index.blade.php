@@ -20,6 +20,11 @@
 @endsection
 
 @section('content')
+    <div
+        data-live-channel="{{ \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_BINANCE_INTERNAL_INDEX }}"
+        data-live-url="{{ route('admin.live-updates.snapshot') }}"
+        data-live-version="{{ app(\App\Services\LiveUpdates\AdminLiveStateService::class)->versionForChannel(auth()->user(), \App\Services\LiveUpdates\AdminLiveStateService::CHANNEL_BINANCE_INTERNAL_INDEX) }}"
+    >
     <x-admin.connection-notice :connection="$connection" module-name="Binance — Transferencias internas" />
 
     @if ($connection && $connection->environment === 'testnet')
@@ -82,6 +87,7 @@
             <x-admin.stat-card
                 label="Estado conexión Binance"
                 :value="$connLabel"
+                value-id="internalConnValue"
                 :sub="$connection ? strtoupper($connection->environment) : 'Configura API Key'"
                 icon="bi-plug-fill"
                 :tone="$connTone"
@@ -91,6 +97,7 @@
             <x-admin.stat-card
                 label="Transferencias internas"
                 :value="number_format($summary['total_count'])"
+                value-id="internalTotalCount"
                 sub="Almacenadas en binance_internal_transfers"
                 icon="bi-arrow-left-right"
                 tone="blue"
@@ -100,7 +107,9 @@
             <x-admin.stat-card
                 label="Total recibido"
                 :value="$summary['total_received_label']"
+                value-id="internalTotalReceived"
                 :sub="$totalSub"
+                sub-id="internalTotalSub"
                 icon="bi-cash-stack"
                 tone="green"
             />
@@ -109,7 +118,9 @@
             <x-admin.stat-card
                 label="Última sincronización"
                 :value="$lastInternalSync ? strtoupper($lastInternalSync->status) : 'SIN CONSULTAS'"
+                value-id="internalLastSyncStatus"
                 :sub="$lastInternalSync?->finished_at ? $lastInternalSync->finished_at->format('d/m/Y H:i:s') . ' (' . $lastInternalSync->records_found . ' int.)' : 'Pulsa Sincronizar desde Binance'"
+                sub-id="internalLastSyncSub"
                 icon="bi-clock-history"
                 :tone="$lastInternalSync?->status === 'success' ? 'green' : ($lastInternalSync?->status === 'failed' ? 'red' : 'blue')"
             />
@@ -157,7 +168,7 @@
         </div>
     </div>
 
-    <x-admin.data-table title="Historial de transferencias recibidas (Binance /sapi/v1/capital/deposit/hisrec)">
+    <x-admin.data-table title="Historial de transferencias recibidas (Binance /sapi/v1/capital/deposit/hisrec)" tbody-id="internalTableBody" footer-id="internalTableFooter">
         <x-slot:head>
             <tr>
                 <th class="text-end">Importe</th>
@@ -171,49 +182,12 @@
                 <th>Remitente / Origen</th>
             </tr>
         </x-slot:head>
-        @forelse ($transfers as $transfer)
-            <tr>
-                <td class="text-end font-mono-num fw-semibold text-success">
-                    +{{ rtrim(rtrim((string) $transfer->amount, '0'), '.') }}
-                </td>
-                <td class="fw-semibold text-white">{{ $transfer->coin }}</td>
-                <td>
-                    <x-admin.status-badge :status="$transfer->status_label" />
-                    <div class="small text-secondary mt-1" style="font-size: 0.72rem;">
-                        {{ $transfer->statusDisplayLabel() }} ({{ $transfer->status_code }})
-                    </div>
-                </td>
-                <td class="font-mono-num small text-secondary text-nowrap">
-                    {{ $transfer->transferred_at?->format('Y-m-d H:i:s') ?? '—' }}
-                </td>
-                <td class="font-mono-num small text-secondary text-nowrap">
-                    {{ $transfer->completed_at?->format('Y-m-d H:i:s') ?? '—' }}
-                </td>
-                <td class="font-mono-num small text-white">{{ $transfer->binance_deposit_id }}</td>
-                <td class="small font-mono-num text-white">{{ $transfer->network ?: '—' }}</td>
-                <td class="small">
-                    <div class="font-mono-num text-white">{{ $transfer->tx_id ?? '—' }}</div>
-                    @if ($transfer->hasVerifiableReference())
-                        <div class="font-mono-num text-success" style="font-size: 0.74rem;">Ref: {{ $transfer->verifiable_reference }}</div>
-                    @endif
-                </td>
-                <td class="small">
-                    <span class="{{ $transfer->source_address ? 'text-white font-mono-num' : 'text-secondary' }}">
-                        {{ $transfer->senderDisplay() }}
-                    </span>
-                </td>
-            </tr>
-        @empty
-            <x-admin.empty-state
-                colspan="9"
-                title="No se encontraron transferencias en Binance"
-                message="Pulsa «Actualizar transferencias (USDT · 90d)» para consultar GET /sapi/v1/capital/deposit/hisrec (últimos 90 días, coin=USDT)."
-            />
-        @endforelse
+        @include('admin.binance.internal-transfers.partials.table-rows', ['transfers' => $transfers])
         <x-slot:footer>
             <x-admin.pagination :paginator="$transfers" />
         </x-slot:footer>
     </x-admin.data-table>
+    </div>
 @endsection
 
 @push('scripts')

@@ -25,6 +25,14 @@ class BinanceInternalTransferController extends Controller
 
     public function index(Request $request): View
     {
+        return view('admin.binance.internal-transfers.index', $this->buildInternalIndexData($request));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildInternalIndexData(Request $request): array
+    {
         $user = $request->user();
         $connection = BinanceConnection::resolveForUser($user, true);
         $connectionIds = BinanceConnection::ownedIdsFor($user);
@@ -79,7 +87,7 @@ class BinanceInternalTransferController extends Controller
             ? Cache::get("binance_internal_diag_{$connection->id}")
             : null;
 
-        return view('admin.binance.internal-transfers.index', [
+        return [
             'connection' => $connection,
             'transfers' => $transfers,
             'summary' => $summary,
@@ -87,7 +95,7 @@ class BinanceInternalTransferController extends Controller
             'statuses' => $statuses,
             'lastInternalSync' => $lastInternalSync,
             'lastDiagnostic' => $lastDiagnostic,
-        ]);
+        ];
     }
 
     public function syncNow(Request $request): RedirectResponse
